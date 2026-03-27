@@ -1,15 +1,22 @@
 ---
 #
-# Copyright (c) 2023 Wind River Systems, Inc.
+# Copyright (c) 2023,2026 Wind River Systems, Inc.
 #
 # SPDX-License-Identifier: Apache-2.0
 #
-# Optimized restore is only currently for AIO-SX. This task
-# will determine what restore mode to use based on the contents
-# of the platform backup.
+# This task will determine what restore mode to use based
+# on the contents of the platform backup.
 #
-# For AIO-SX optimized restore will be used. For everything else
-# legacy restore will be used.
+# For AIO-SX optimized restore will always be used. For everything
+# else optimized restore will only be used if the subcloud release
+# version is greater than 26.10, where legacy restore is deprecated.
+# The subcloud release version is read from the platform.conf
+# captured inside the platform backup, not from the system
+# controller.
+#
+# If restore_mode is explicitly provided in the subcloud overrides,
+# it is honored and optimized_bnr_supported is derived from it.
+
 
 - name: Read platform.conf from platform backup
   command: >-
@@ -29,17 +36,29 @@
         'system_type=All-in-one' in backup_platform_conf_values.stdout_lines
       }}
 
-- name: Set restore_mode for subcloud
+- name: Determine subcloud release version from platform backup
   set_fact:
-    restore_mode: >-
+    subcloud_sw_version: >-
       {{
-        'optimized'
-        if subcloud_is_aio_sx and software_version is version('22.12', '>=')
-        else 'old'
+        backup_platform_conf_values.stdout_lines
+        | select('match', '(?i)^sw_version=')
+        | map('regex_replace', '(?i)^sw_version=', '')
+        | first
       }}
-  when:
-    - restore_mode is not defined
 
-- name: Derive optimized B&R support based on restore_mode
+- name: Override optimized_bnr_supported if restore_mode is specified
   set_fact:
     optimized_bnr_supported: "{{ restore_mode == 'optimized' }}"
+  when: restore_mode is defined
+
+- name: Set restore_mode for subcloud
+  set_fact:
+    restore_mode: "{{ 'optimized' if use_optimized else 'old' }}"
+    optimized_bnr_supported: "{{ use_optimized }}"
+  vars:
+    use_optimized: >-
+      {{
+        subcloud_is_aio_sx or
+        subcloud_sw_version is version('26.10', '>')
+      }}
+  when: restore_mode is not defined

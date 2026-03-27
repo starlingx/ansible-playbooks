@@ -1,6 +1,6 @@
 ---
 #
-# Copyright (c) 2022-2023 Wind River Systems, Inc.
+# Copyright (c) 2022-2023,2026 Wind River Systems, Inc.
 #
 # SPDX-License-Identifier: Apache-2.0
 #
@@ -63,11 +63,13 @@
   set_fact:
     software_version: "{{ sw_version_result.stdout }}"
 
+# AIO-SX always optimized; duplex <=26.10 uses legacy, duplex >26.10 optimized
+# (legacy deprecated above 26.10); test_mode=legacy forces legacy.
+# software_version is the release of the subcloud being backed up.
 - name: Turn off optimized_bnr_supported flag
   set_fact:
     optimized_bnr_supported: false
-  when: software_version is version('22.12', '<') or
-        (system_mode == 'duplex') or
+  when: (system_mode == 'duplex' and software_version is version('26.10', '<=')) or
         (test_mode is defined and test_mode == 'legacy')
 
 - block:
