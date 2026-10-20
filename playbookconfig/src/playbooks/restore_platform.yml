@@ -1,6 +1,6 @@
 ---
 #
-# Copyright (c) 2019-2022 Wind River Systems, Inc.
+# Copyright (c) 2019-2022, 2026 Wind River Systems, Inc.
 #
 # SPDX-License-Identifier: Apache-2.0
 #
@@ -11,5 +11,5 @@
 - name: "Running restore playbook {{ restore_playbook }}"
   import_playbook: "{{ restore_playbook }}"
   vars:
-    restore_mode: "old"
+    restore_mode: "optimized"
     restore_playbook: "{{ 'restore_optimized.yml' if restore_mode == 'optimized' else 'restore_platform_old.yml' }}"
