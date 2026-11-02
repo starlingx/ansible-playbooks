@@ -1424,6 +1424,20 @@ stores_lookup_suffix=simple_crypto
 # Fernet Key-Encryption Key (KEK) to be used by SimpleCrypto Plugin to
 # encrypt Project-specific KEKs. (multi valued)
 #kek = dGhpcnR5X3R3b19ieXRlX2tleWJsYWhibGFoYmxhaGg=
+#
+# The first value is this system's generated KEK and is the one barbican
+# uses to encrypt new project KEKs. The upstream placeholder is kept as a
+# second value so project KEKs wrapped with it before this change stay
+# readable: barbican decrypts with a MultiFernet over every configured
+# key but encrypts with the first. Drop the placeholder once
+# "barbican-manage simple_crypto rewrap_pkek" has re-wrapped them.
+# openstack::barbican writes the same two values on every controller
+# after bootstrap; this keeps the first controller consistent before
+# puppet runs.
+{% if barbican_var_dict.get('openstack::barbican::params::simple_crypto_kek') %}
+kek = {{ barbican_var_dict['openstack::barbican::params::simple_crypto_kek'] }}
+{% endif %}
+kek = dGhpcnR5X3R3b19ieXRlX2tleWJsYWhibGFoYmxhaGg=
 
 # User friendly plugin name (string value)
 #plugin_name = Software Only Crypto
