@@ -9,9 +9,7 @@ from sysinv.common import constants
 from sysinv.common import utils
 from sysinv.conductor import kube_app
 from sysinv.db import api
-import eventlet
-
-eventlet.monkey_patch()
+from concurrent.futures import ThreadPoolExecutor
 
 import logging
 import sys
@@ -120,13 +118,19 @@ def _download_an_image_with_retry(image,
     return tag, False
 
 
-pool = eventlet.greenpool.GreenPool(size={{ max_parallel_download | int }})
-for tag, success in pool.imap(_download_an_image_with_retry,
-                              images_to_download):
-    if success:
-        logger.info("Image downloaded successfully: %s", tag)
-        _file_handler.flush()
-    else:
-        logger.error("Failed to download image: %s", tag)
-        _file_handler.flush()
-        raise Exception("Some images were not downloaded")
+# This script called eventlet.monkey_patch() unconditionally, so its pool
+# really did run concurrently; it becomes a thread pool of the same size.
+# Results are consumed lazily and in submission order, as imap did, so the
+# first failure still stops the loop. Downloads already in flight finish
+# while the executor shuts down, at most max_parallel_download of them.
+with ThreadPoolExecutor(
+        max_workers={{ max_parallel_download | int }}) as executor:
+    for tag, success in executor.map(_download_an_image_with_retry,
+                                     images_to_download):
+        if success:
+            logger.info("Image downloaded successfully: %s", tag)
+            _file_handler.flush()
+        else:
+            logger.error("Failed to download image: %s", tag)
+            _file_handler.flush()
+            raise Exception("Some images were not downloaded")

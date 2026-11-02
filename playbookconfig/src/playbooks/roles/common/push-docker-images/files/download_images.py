@@ -15,6 +15,7 @@ import keyring
 import subprocess
 import multiprocessing
 from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import ThreadPoolExecutor
 
 from random import SystemRandom
 
@@ -368,23 +369,22 @@ def _create_mapper(images, local_download, use_multiprocessing):
         with ProcessPoolExecutor(max_workers=threads) as executor:
             yield executor.map
 
-    else:
+    elif local_download:
+        # Images pulled from the local registry are fetched concurrently.
         threads = min(MAX_DOWNLOAD_THREAD, len(images))
+        with ThreadPoolExecutor(max_workers=threads) as executor:
+            yield executor.map
 
-        if local_download:
-            # monkey_patch is called on the eventlet to improve parallelism when
-            # images are pulled from the local registry. Doing the same when
-            # images are pulled from an external source can have an adverse
-            # effect to large subcloud deployment due to too many concurrent image
-            # pull requests.
-            import eventlet
-            eventlet.monkey_patch(os=False)
-            from eventlet import greenpool  # noqa: E402
-        else:
-            from eventlet import greenpool
-
-        pool = greenpool.GreenPool(size=threads)
-        yield pool.imap
+    else:
+        # Images pulled from an external source are fetched one at a time.
+        # Concurrency here can have an adverse effect on a large subcloud
+        # deployment due to too many concurrent image pull requests.
+        #
+        # This was previously expressed by building a greenthread pool but NOT
+        # monkey-patching: the greenthreads then blocked each other on the docker
+        # client's sockets and the pool ran serially. Using the builtin map makes
+        # that intent explicit.
+        yield map
 
 
 def map_function(images, function, local_download=False, use_multiprocessing=False):

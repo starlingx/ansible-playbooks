@@ -5,7 +5,6 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 
-from eventlet import greenpool
 import docker
 import json
 import sys
@@ -115,10 +114,12 @@ def pull_image_from_local_registry(image):
 
 def map_function(images, function):
     failed_images = []
-    threads = min(MAX_DOWNLOAD_THREAD, len(images))
 
-    pool = greenpool.GreenPool(size=threads)
-    for image, success in pool.imap(function, images):
+    # Images are processed one at a time. A greenthread pool was built here
+    # previously, but this script is never monkey-patched, so the greenthreads
+    # blocked each other on the docker client's sockets and the pool ran
+    # serially. Preserve that behaviour explicitly.
+    for image, success in map(function, images):
         if not success:
             failed_images.append(image)
     return failed_images

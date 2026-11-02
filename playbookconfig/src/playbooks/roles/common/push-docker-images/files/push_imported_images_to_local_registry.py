@@ -8,15 +8,12 @@
 # imported from local image archive(s) to the local registry.
 
 import docker
-import eventlet
+from concurrent.futures import ThreadPoolExecutor
 import keyring
 import os
 import subprocess
 import sys
 import time
-
-eventlet.monkey_patch(os=False)
-from eventlet import greenpool  # noqa: E402
 
 
 MAX_PUSH_THREAD = 5
@@ -123,8 +120,9 @@ def push_images(images):
     failed_images = []
     threads = min(MAX_PUSH_THREAD, len(images))
 
-    pool = greenpool.GreenPool(size=threads)
-    for img, success in pool.imap(push_an_image, images):
+    with ThreadPoolExecutor(max_workers=threads) as executor:
+        results = list(executor.map(push_an_image, images))
+    for img, success in results:
         if not success:
             failed_images.append(img)
     return failed_images
