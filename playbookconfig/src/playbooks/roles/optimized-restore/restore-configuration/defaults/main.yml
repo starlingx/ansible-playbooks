@@ -44,6 +44,11 @@ restore_items:
   - etc/sm
   - etc/ssh
   - etc/ssl
+  # IPsec/strongSwan config required by the ipsec-config SM service.
+  # Without these, swanctl_{active,standby}.conf are missing after
+  # restore and ipsec-config fails on unlock.
+  - etc/strongswan.d
+  - etc/swanctl
   - etc/sysctl.d
   - etc/sysinv
   - etc/systemd/system
