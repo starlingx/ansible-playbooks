@@ -20,7 +20,7 @@ spec:
     kubernetes.io/hostname: "{{ inventory_hostname }}"
   containers:
     - name: {{ pod_name }}
-      image: {{ images.ceph_config_helper }}
+      image: {{ images.stx_storage_utils }}
       imagePullPolicy: IfNotPresent
       command: [ "sleep", "infinity" ]
       securityContext:

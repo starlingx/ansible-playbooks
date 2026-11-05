@@ -22,7 +22,7 @@
         pod_name: "{{ batch_pod_name }}"
         pod_namespace: "{{ generic_pvc_namespace }}"
         batch_pvc_list: "{{ batch_pvcs }}"
-        pod_image: "{{ images.ceph_config_helper }}"
+        pod_image: "{{ images.stx_storage_utils }}"
 
     - name: Apply batch pod
       command: "kubectl apply -f {{ tmp_path }}/pod-migration-sizing-batch.yaml"
