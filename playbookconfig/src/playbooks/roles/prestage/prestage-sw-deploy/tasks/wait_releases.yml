@@ -1,0 +1,104 @@
+---
+#
+# Copyright (c) 2026 Wind River Systems, Inc.
+#
+# SPDX-License-Identifier: Apache-2.0
+#
+# Wait for uploaded releases to finish on the subcloud, remove the staged files
+# of those that became 'available', and fail if any did not.
+#
+# A software upload returns once USM accepts the files; the release stays
+# 'uploading' while USM builds its ostree commit in the background, and ends
+# 'available' (success) or 'upload-failed' (error).
+#
+# Variables:
+#   sw_deploy_wait_ids      : release ids to wait for
+#   sw_deploy_wait_minutes  : wait limit, in minutes
+#   sw_deploy_wait_command  : the upload command, for the messages
+
+- name: Compute the upload wait limit for {{ inventory_hostname }}
+  set_fact:
+    sw_deploy_upload_poll_retries: >-
+      {{ ((sw_deploy_wait_minutes | int) * 60
+          / ([sw_deploy_upload_poll_delay | int, 1] | max)) | round(0, 'ceil') | int }}
+
+- name: Show the upload wait limit for {{ inventory_hostname }}
+  debug:
+    msg: >-
+      Waiting up to {{ sw_deploy_wait_minutes }} minutes for
+      {{ sw_deploy_wait_ids | join(', ') }} to become available.
+
+# Poll all the releases together until every one is 'available' or
+# 'upload-failed', or the wait limit expires. A release that fails does not
+# stop the wait for the others, so all failures are reported together. Each
+# poll prints '<release_id>:<state>' for the releases that 'software list'
+# shows.
+- name: Wait for the uploaded releases to finish on {{ inventory_hostname }}
+  shell: >-
+    set -o pipefail;
+    source /etc/platform/openrc;
+    {{ software_bin }} list --release {{ software_version }}
+    | awk -F'|' -v ids="{{ sw_deploy_wait_ids | join(',') }}"
+    'BEGIN {n = split(ids, a, ","); for (i = 1; i <= n; i++) want[a[i]] = 1}
+    {id=$2; st=$4; gsub(/ /,"",id); gsub(/ /,"",st);
+    if (id in want) print id ":" tolower(st)}'
+  args:
+    executable: /bin/bash
+  register: sw_deploy_release_state
+  changed_when: false
+  failed_when: false
+  become: true
+  retries: "{{ sw_deploy_upload_poll_retries }}"
+  delay: "{{ sw_deploy_upload_poll_delay }}"
+  until: >-
+    (sw_deploy_release_state.stdout_lines
+    | select('search', ':(available|upload-failed)$')
+    | list | length == sw_deploy_wait_ids | length)
+
+# Remove from the staging directory the files of the releases that became
+# 'available': USM keeps its own copy. The files of a release that is
+# 'upload-failed' or still uploading are kept for diagnosis.
+- name: Remove the files of the uploaded releases from the staging directory
+  file:
+    path: "{{ sw_deploy_staging_dir }}/{{ item }}"
+    state: absent
+  loop: >-
+    {{ sw_deploy_release_state.stdout_lines
+    | select('search', ':available$')
+    | map('regex_replace', ':.*$', '')
+    | map('extract', sw_deploy_selected.release_files)
+    | flatten | list }}
+  become: true
+
+- name: Fail if a release did not become available on {{ inventory_hostname }}
+  vars:
+    sw_deploy_failed_releases: >-
+      {{ sw_deploy_release_state.stdout_lines
+      | select('search', ':upload-failed$')
+      | map('regex_replace', ':.*$', '') | list }}
+    sw_deploy_pending_releases: >-
+      {{ sw_deploy_release_state.stdout_lines
+      | reject('search', ':(available|upload-failed)$')
+      | map('regex_replace', ':.*$', '') | list }}
+    sw_deploy_available_count: >-
+      {{ sw_deploy_release_state.stdout_lines
+      | select('search', ':available$') | list | length }}
+  fail:
+    msg: >-
+      {{ sw_deploy_wait_command }} failed on {{ inventory_hostname }}.
+      {% if sw_deploy_failed_releases | length > 0 -%}
+      {% for rel in sw_deploy_failed_releases -%}
+      Release {{ rel }} ({{ sw_deploy_selected.release_files[rel] | default([]) | join(', ') }})
+      reached the upload-failed state (check the patch dependencies).
+      {% endfor -%}
+      {% endif -%}
+      {% if sw_deploy_available_count | int + sw_deploy_failed_releases | length
+            < sw_deploy_wait_ids | length -%}
+      Timed out after {{ sw_deploy_wait_minutes }} minutes waiting for
+      the releases to become available; still uploading or not listed:
+      {{ sw_deploy_pending_releases | join(', ') }}.
+      {% endif %}
+  when: >-
+    sw_deploy_failed_releases | length > 0
+    or sw_deploy_available_count | int
+    < sw_deploy_wait_ids | length

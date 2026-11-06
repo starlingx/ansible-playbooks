@@ -1,0 +1,169 @@
+---
+#
+# Copyright (c) 2026 Wind River Systems, Inc.
+#
+# SPDX-License-Identifier: Apache-2.0
+#
+# Deploy prestage: build an ostree commit on the subcloud with 'software deploy
+# prestage', which is synchronous and returns rc 1 on error.
+#   for_sw_deploy_mp: for the metapackage_overrides (parented off product
+#     release <release_id>) or for the pre-upgrade-deploy metapackages of
+#     <release_id>.
+#   for_sw_deploy: only if an ISO was uploaded (a new major), for the
+#     pre-upgrade-deploy metapackages of the release of that ISO.
+#
+# Included by main.yml right after the ISO upload for a pre-upgrade-deploy, and
+# after the uploads for the metapackage_overrides.
+
+- name: Set the software deploy prestage facts for {{ inventory_hostname }}
+  set_fact:
+    sw_deploy_prestage_release_id: >-
+      {{ release_id if prestage_reason == 'for_sw_deploy_mp'
+         else (sw_deploy_selected.iso_release_id | default('', true)) }}
+    sw_deploy_prestage_pre_upgrade_deploy: >-
+      {{ prestage_reason == 'for_sw_deploy'
+         or (pre_upgrade_deploy | default(false) | bool) }}
+
+# Uploading an ISO makes USM build the pre-upgrade-deploy commit in the
+# background: the release is 'available' while its pre-upgrade-deploy
+# metapackages are still 'uploading'. A 'software deploy prestage' started then
+# runs a second 'apt-ostree compose install' on the same branch and fails with
+# "Failed to install packages". Wait until none of the metapackages is
+# 'uploading' (the limit is sw_deploy_pud_build_max_minutes).
+- name: Wait for the pre-upgrade-deploy metapackages of the release on {{ inventory_hostname }}
+  shell: >-
+    set -o pipefail;
+    source /etc/platform/openrc;
+    {{ software_bin }} show --pre-upgrade-deploy {{ sw_deploy_prestage_release_id | quote }}
+  args:
+    executable: /bin/bash
+  register: sw_deploy_pud_uploading
+  changed_when: false
+  failed_when: false
+  become: true
+  retries: "{{ ((sw_deploy_pud_build_max_minutes | int) * 60
+    / ([sw_deploy_upload_poll_delay | int, 1] | max)) | round(0, 'ceil') | int }}"
+  delay: "{{ sw_deploy_upload_poll_delay }}"
+  until: >-
+    sw_deploy_pud_uploading.stdout_lines
+    | select('search', '"state": "uploading"') | list | length == 0
+  when:
+    - sw_deploy_prestage_pre_upgrade_deploy | bool
+    - sw_deploy_prestage_release_id | length > 0
+
+# The last 'software show --pre-upgrade-deploy' output, with the state of each
+# metapackage (or the error of the command).
+- name: Log the pre-upgrade-deploy metapackages of the release on {{ inventory_hostname }}
+  debug:
+    msg:
+      - "rc: {{ sw_deploy_pud_uploading.rc }}"
+      - "stdout: {{ sw_deploy_pud_uploading.stdout_lines | default([]) }}"
+      - "stderr: {{ sw_deploy_pud_uploading.stderr_lines | default([]) }}"
+  when: sw_deploy_pud_uploading is not skipped
+
+- name: Fail if the pre-upgrade-deploy metapackages are still uploading on {{ inventory_hostname }}
+  fail:
+    msg: >-
+      The pre-upgrade-deploy metapackages of {{ sw_deploy_prestage_release_id }}
+      are still uploading on {{ inventory_hostname }} after
+      {{ sw_deploy_pud_build_max_minutes }} minutes. 'software show
+      --pre-upgrade-deploy {{ sw_deploy_prestage_release_id }}':
+      {{ sw_deploy_pud_uploading.stdout | default('') }}
+      {{ sw_deploy_pud_uploading.stderr | default('') }}
+  when:
+    - sw_deploy_pud_uploading is not skipped
+    - >-
+      sw_deploy_pud_uploading.stdout_lines
+      | select('search', '"state": "uploading"') | list | length > 0
+
+# for_sw_deploy and for_sw_deploy_mp with pre_upgrade_deploy: 'software deploy
+# prestage <release> --pre-upgrade-deploy' fails with "has no pre-upgrade-deploy
+# metapackages" for a release without them (for example a GA ISO).
+# 'software show --pre-upgrade-deploy <release>' prints the
+# 'pre_upgrade_deploy' property, empty ({}) in that case: do not run the step
+# then. If the property cannot be read, run the step and let it report.
+- name: Get the pre-upgrade-deploy metapackages of the release on {{ inventory_hostname }}
+  shell: >-
+    set -o pipefail;
+    source /etc/platform/openrc;
+    {{ software_bin }} show --pre-upgrade-deploy {{ sw_deploy_prestage_release_id | quote }}
+    | awk -F'|' '{k=$2; v=$3; gsub(/^ +| +$/,"",k); gsub(/^ +| +$/,"",v);
+    if (k == "pre_upgrade_deploy") print v}'
+  args:
+    executable: /bin/bash
+  register: sw_deploy_pud_metapackages
+  changed_when: false
+  failed_when: false
+  become: true
+  when:
+    - sw_deploy_prestage_pre_upgrade_deploy | bool
+    - sw_deploy_prestage_release_id | length > 0
+
+- name: Skip the pre-upgrade-deploy prestage if the release has no metapackages
+  vars:
+    sw_deploy_no_pud_release_id: "{{ sw_deploy_prestage_release_id }}"
+  debug:
+    msg: >-
+      Release {{ sw_deploy_no_pud_release_id }} has no pre-upgrade-deploy
+      metapackages on {{ inventory_hostname }}; not running software deploy prestage.
+  when:
+    - sw_deploy_pud_metapackages is not skipped
+    - sw_deploy_pud_metapackages.rc == 0
+    - sw_deploy_pud_metapackages.stdout | trim in ['{}', '[]', 'None']
+
+- name: Clear the release id of the software deploy prestage if there are no metapackages
+  set_fact:
+    sw_deploy_prestage_release_id: ""
+  when:
+    - sw_deploy_pud_metapackages is not skipped
+    - sw_deploy_pud_metapackages.rc == 0
+    - sw_deploy_pud_metapackages.stdout | trim in ['{}', '[]', 'None']
+
+- name: Build the software deploy prestage command for {{ inventory_hostname }}
+  set_fact:
+    sw_deploy_mp_prestage_cmd: >-
+      {{ software_bin }} deploy prestage {{ sw_deploy_prestage_release_id | quote }}
+      {%- if sw_deploy_prestage_pre_upgrade_deploy | bool %} --pre-upgrade-deploy
+      {%- else %} --metapackage-overrides
+      {{ sw_deploy_overrides | map('quote') | join(' ') }}
+      {%- endif %}
+  when: sw_deploy_prestage_release_id | length > 0
+
+- name: Log the software deploy prestage command for {{ inventory_hostname }}
+  debug:
+    msg: >-
+      Running on {{ inventory_hostname }}
+      ({{ 'pre-upgrade-deploy' if (sw_deploy_prestage_pre_upgrade_deploy | bool)
+          else 'metapackage overrides' }}): {{ sw_deploy_mp_prestage_cmd }}
+  when: sw_deploy_prestage_release_id | length > 0
+
+- name: Prestage the metapackage deployment on {{ inventory_hostname }}
+  shell: >-
+    source /etc/platform/openrc;
+    {{ sw_deploy_mp_prestage_cmd }}
+  args:
+    executable: /bin/bash
+  register: sw_deploy_mp_prestage
+  changed_when: true
+  failed_when: false
+  become: true
+  when: sw_deploy_prestage_release_id | length > 0
+
+- name: Log the software deploy prestage result on {{ inventory_hostname }}
+  debug:
+    msg:
+      - "rc: {{ sw_deploy_mp_prestage.rc }}"
+      - "stdout: {{ sw_deploy_mp_prestage.stdout_lines | default([]) }}"
+      - "stderr: {{ sw_deploy_mp_prestage.stderr_lines | default([]) }}"
+  when: sw_deploy_prestage_release_id | length > 0
+
+- name: Fail if software deploy prestage failed on {{ inventory_hostname }}
+  fail:
+    msg: >-
+      software deploy prestage {{ sw_deploy_prestage_release_id }} failed on
+      {{ inventory_hostname }} (rc={{ sw_deploy_mp_prestage.rc }}):
+      {{ sw_deploy_mp_prestage.stdout | default('') }}
+      {{ sw_deploy_mp_prestage.stderr | default('') }}
+  when:
+    - sw_deploy_prestage_release_id | length > 0
+    - sw_deploy_mp_prestage.rc != 0

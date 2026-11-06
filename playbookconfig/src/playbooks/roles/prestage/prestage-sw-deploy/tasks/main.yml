@@ -1,0 +1,528 @@
+---
+#
+# Copyright (c) 2026 Wind River Systems, Inc.
+#
+# SPDX-License-Identifier: Apache-2.0
+#
+# ROLE DESCRIPTION:
+#   Prestage a software release to a subcloud for software deploy.
+#
+#   Selects only the release files the subcloud still needs for the requested
+#   major (via the select_prestage_files.py helper), transfers them from the
+#   system controller's dc-vault to a staging directory on the subcloud, then
+#   uploads it so USM builds the ostree commit and owns the release state
+#   locally. The ISO and its .sig go first, with 'software upload', and the
+#   role waits for the ISO release to become 'available' (it creates the major
+#   release feed that USM requires for the patches). The patches then go with
+#   'software upload-dir' of the staging directory, or, on a release whose
+#   'upload-dir' has no --local, with 'software upload --local <patch files>'.
+#   Each upload is asynchronous,
+#   so the role polls the uploaded releases until each one is 'available' or
+#   'upload-failed', or the wait limit expires, then fails and reports every
+#   release that did not become 'available'. The wait limit is the ISO upload
+#   time, then the patch upload time times the number of .patch files.
+#
+#   For prestage_reason=for_sw_deploy, when an ISO was uploaded (a new major),
+#   it then runs on the subcloud, right after the ISO upload and before the
+#   patches are uploaded (deploy_prestage.yml),
+#     'software deploy prestage <iso release id> --pre-upgrade-deploy'
+#   to build the commit of the pre-upgrade-deploy metapackages of the
+#   (patched) major release uploaded. The step is skipped when the ISO release
+#   (GA or prepatched) has no pre-upgrade-deploy metapackages ('software show
+#   --pre-upgrade-deploy' shows an empty 'pre_upgrade_deploy').
+#
+#   For prestage_reason=for_sw_deploy_mp, it then runs on the subcloud
+#     'software deploy prestage <release_id> --metapackage-overrides <...>'
+#   to build the ostree commit of a custom metapackage deployment, parented
+#   off product release <release_id>, or, with pre_upgrade_deploy,
+#     'software deploy prestage <release_id> --pre-upgrade-deploy'
+#   to build the commit of the pre-upgrade-deploy metapackages of the
+#   (patched) major release <release_id>. This step runs even when there are
+#   no files to transfer. As for for_sw_deploy, the pre-upgrade-deploy step is
+#   skipped when the release has no pre-upgrade-deploy metapackages.
+#
+#   Release selection compares the 'software list' output on the system
+#   controller against the subcloud: transfer the
+#   eligible SC releases above the subcloud's watermark that it does not already
+#   have. Stale files in the staging directory are removed before the transfer,
+#   and the files of each release that becomes 'available' are removed after
+#   the upload; the files of a release that does not are kept.
+#
+#   Paths (the dc-vault directory is /opt/dc-vault/software/<YY.MM>):
+#     SC dc-vault source      : {{ system_controller_vault_software_dir }}/<major>
+#     Subcloud dc-vault (dest): {{ sw_deploy_staging_dir }}
+
+- name: Set for_sw_deploy prestage facts
+  set_fact:
+    sw_deploy_vault_dir: "{{ system_controller_vault_software_dir }}/{{ software_version }}"
+    sw_deploy_staging_dir: "{{ subcloud_staging_dir }}/{{ software_version }}"
+    # maximum upload time of an ISO (5 minutes) and of a .patch
+    # file (15 minutes), used to compute the wait limit of each upload.
+    sw_deploy_iso_upload_max_minutes: "{{ sw_deploy_iso_upload_max_minutes | default(5) }}"
+    sw_deploy_patch_upload_max_minutes: "{{ sw_deploy_patch_upload_max_minutes | default(15) }}"
+    # Maximum time for USM to build the ostree commit of the pre-upgrade-deploy
+    # metapackages (15 minutes), the same as a .patch file: it is built off the
+    # highest uploaded product release commit.
+    sw_deploy_pud_build_max_minutes: "{{ sw_deploy_pud_build_max_minutes | default(15) }}"
+    sw_deploy_upload_poll_delay: "{{ sw_deploy_upload_poll_delay | default(5) }}"
+
+- name: Validate the metapackage prestage parameters
+  assert:
+    that:
+      - release_id is defined
+      - release_id is search('-' ~ software_version ~ '\\.[0-9]+$')
+      # Exactly one of metapackage_overrides and pre_upgrade_deploy.
+      - (metapackage_overrides | default([]) | length > 0)
+        != (pre_upgrade_deploy | default(false) | bool)
+    fail_msg: >-
+      for_sw_deploy_mp needs release_id (a {{ software_version }} product
+      release id, e.g. starlingx-{{ software_version }}.1) and exactly one of
+      metapackage_overrides or pre_upgrade_deploy.
+  when: prestage_reason == 'for_sw_deploy_mp'
+
+# ---------------------------------------------------------------------------
+# Do not prestage while a release is still uploading on the subcloud: USM is
+# building an ostree commit in the background and rejects a new upload while one
+# is pending. Block prestage until the in-progress upload settles.
+# ---------------------------------------------------------------------------
+- name: Check for releases in the uploading state on {{ inventory_hostname }}
+  shell: >-
+    set -o pipefail;
+    source /etc/platform/openrc;
+    {{ software_bin }} list
+    | awk -F'|' 'tolower($4) ~ /uploading/' | wc -l
+  args:
+    executable: /bin/bash
+  register: sw_deploy_precheck_uploading
+  changed_when: false
+  become: true
+
+- name: Fail if a release is already uploading on {{ inventory_hostname }}
+  fail:
+    msg: >-
+      A software release is in the 'uploading' state on {{ inventory_hostname }}.
+      Cannot prestage while an upload is in progress. Wait for it to reach
+      'available' or 'upload-failed' and try again.
+  when: sw_deploy_precheck_uploading.stdout | trim | int > 0
+
+# ---------------------------------------------------------------------------
+# Selective transfer: stage only the release files the subcloud needs.
+#
+# The release name + state from 'software list' on both sides is passed to the
+# select_prestage_files.py helper. It runs on the system controller, reads the
+# release of each .iso and .patch file from the dc-vault index
+# (index-filename-to-relid.txt, written by 'dcmanager software upload'), and
+# picks the files:
+#   - subcloud already has a release of the major: the patches above its
+#     highest release (never a prepatched ISO);
+#   - subcloud has no release of the major: the highest ISO + .sig, then the
+#     patches above it;
+#   - for_sw_deploy_mp: 'software deploy prestage <release_id>' needs
+#     release_id, and the releases of the metapackage_overrides, on the
+#     subcloud. The play fails before any transfer if one of them is not in
+#     the dc-vault, or is not sent and not already on the subcloud (uploaded,
+#     or at or below its highest deployed release). Nothing above the highest
+#     override release is sent; with pre_upgrade_deploy, nothing above
+#     release_id is sent.
+#   - the helper fails on a missing or empty dc-vault directory and an ISO
+#     without its .sig; a file that is not in the dc-vault index is skipped.
+#     The dc-vault has one ISO per major. From the system
+#     controller, only the major of its highest deployed release matters: the
+#     major of the dc-vault files must not be above it (error). The files
+#     available to prestage are the dc-vault's, /opt/dc-vault/software/<major>,
+#     the major being the one of release_id.
+#   - with pre_upgrade_deploy, release_id must be a major or a prepatched
+#     release. With metapackage_overrides, each override must be from a release
+#     above release_id.
+#   SC list  : '<release>:<state>' of all the releases of the system
+#              controller, not only those of {{ software_version }}. dcmanager
+#              reads it once for the whole prestage strategy and passes it in
+#              system_controller_sw_list. Without that variable (a prestage of
+#              one subcloud), 'software list' on the system controller.
+#   Subcloud : 'software list' - the releases already on the subcloud.
+# ---------------------------------------------------------------------------
+# Run 'software list' on the system controller only when dcmanager did not pass
+# system_controller_sw_list: a single-subcloud 'dcmanager subcloud prestage'
+# sends no list, and neither does a strategy whose cached list was empty. A
+# strategy sends the list it read once for all the subclouds, so the system
+# controller is not queried by every subcloud playbook.
+- name: Get the software releases on the system controller
+  shell: >-
+    set -o pipefail;
+    source /etc/platform/openrc;
+    {{ software_bin }} list
+    | awk -F'|' 'NF>=5 {id=$2; st=$4; gsub(/ /,"",id); gsub(/ /,"",st);
+        if (id ~ /[0-9]+\.[0-9]+\.[0-9]+$/) print id ":" tolower(st)}'
+  args:
+    executable: /bin/bash
+  register: sw_deploy_sc_list
+  changed_when: false
+  failed_when: false
+  delegate_to: localhost
+  when: (system_controller_sw_list | default([])) | length == 0
+
+- name: Set the software releases of the system controller
+  set_fact:
+    sw_deploy_sc_records: >-
+      {{ system_controller_sw_list
+         if (system_controller_sw_list | default([])) | length > 0
+         else sw_deploy_sc_list.stdout_lines }}
+
+- name: Get the software releases on the subcloud for {{ software_version }}
+  shell: |
+    set -o pipefail
+    source /etc/platform/openrc
+    # <release>:<state>:<kind> for every release. kind is iso for the GA
+    # release (MM.mm.0) or a release with prepatched_iso True in
+    # 'software show', patch for the others.
+    {{ software_bin }} list --release {{ software_version }} \
+    | awk -F'|' 'NF>=5 {id=$2; st=$4; gsub(/ /,"",id); gsub(/ /,"",st);
+        if (id ~ /[0-9]+\.[0-9]+\.[0-9]+$/) print id " " tolower(st)}' \
+    | while read -r id st; do
+        case "$id" in
+          *.0) kind=iso ;;
+          *) kind=$({{ software_bin }} show "$id" \
+               | awk -F'|' '{k=$2; v=$3; gsub(/ /,"",k); gsub(/ /,"",v);
+                   if (k == "prepatched_iso" && tolower(v) == "true") iso = 1}
+                 END {print (iso ? "iso" : "patch")}') ;;
+        esac
+        echo "$id:$st:$kind"
+      done
+  args:
+    executable: /bin/bash
+  register: sw_deploy_sub_list
+  changed_when: false
+  failed_when: false
+  become: true
+
+- name: Check that the dc-vault software directory exists on the system controller
+  stat:
+    path: "{{ sw_deploy_vault_dir }}"
+  register: sw_deploy_vault_stat
+  delegate_to: localhost
+
+- name: Fail if the dc-vault software directory is missing for the release
+  fail:
+    msg: >-
+      The dc-vault software directory {{ sw_deploy_vault_dir }} does not exist
+      on the system controller. Cannot prestage release {{ software_version }}
+      for software deploy.
+  when: not sw_deploy_vault_stat.stat.exists
+
+# The metapackage overrides as a list: dcmanager sends a list or a comma
+# separated string.
+- name: Set the helper arguments
+  set_fact:
+    sw_deploy_release_arg: >-
+      {{ '--release-id ' ~ (release_id | quote)
+         if prestage_reason == 'for_sw_deploy_mp'
+         else '--release ' ~ (software_version | quote) }}
+    sw_deploy_overrides: >-
+      {{ metapackage_overrides.replace(',', ' ').split()
+         if (metapackage_overrides | default([])) is string
+         else (metapackage_overrides | default([])) }}
+
+- name: Select the dc-vault files to transfer
+  script: >
+    select_prestage_files.py
+    --prestage-reason {{ prestage_reason | quote }}
+    {{ sw_deploy_release_arg }}
+    {% if sw_deploy_overrides | length > 0 -%}
+    --metapackage-overrides {{ sw_deploy_overrides | map('quote') | join(' ') }}
+    {% endif %}
+    {% if pre_upgrade_deploy | default(false) | bool %}--pre-upgrade-deploy {% endif %}
+    --sc "{{ sw_deploy_sc_records | join(',') }}"
+    --sub "{{ sw_deploy_sub_list.stdout_lines | join(',') }}"
+  register: sw_deploy_select_raw
+  changed_when: false
+  delegate_to: localhost
+
+- name: Parse the helper result
+  set_fact:
+    sw_deploy_selected: "{{ sw_deploy_select_raw.stdout | from_json }}"
+
+- name: Show the helper result
+  debug:
+    var: sw_deploy_selected
+
+- name: Fail if the selected files cannot prestage this subcloud
+  fail:
+    msg: >-
+      Cannot prestage {{ software_version }} on {{ inventory_hostname }}:
+      {{ sw_deploy_selected.error }}
+  when: sw_deploy_selected.error is defined
+
+- name: End prestage for this subcloud if there is nothing to transfer
+  block:
+    - name: Report nothing to transfer
+      debug:
+        msg: >-
+          Nothing to prestage for {{ software_version }} on {{ inventory_hostname }}.
+    - name: End prestage for this subcloud
+      meta: end_host
+  when:
+    - sw_deploy_selected.files | default([]) | length == 0
+    - prestage_reason != 'for_sw_deploy_mp'
+
+# ---------------------------------------------------------------------------
+# Transfer only the selected files to the subcloud staging directory and upload
+# them. Files in the staging directory that are not selected are removed before
+# the transfer, and the files of the releases that become 'available' are
+# removed after it; the staging directory itself is left in place.
+# ---------------------------------------------------------------------------
+- name: Transfer and upload the selected release files
+  when: sw_deploy_selected.files | default([]) | length > 0
+  block:
+    - name: Create the sw-deploy staging directory on {{ inventory_hostname }}
+      file:
+        path: "{{ sw_deploy_staging_dir }}"
+        state: directory
+        owner: sysadmin
+        group: sys_protected
+        mode: 0755
+      become: true
+
+    # 'software upload-dir' uploads every file in the directory, so a file left
+    # by an earlier run (a release the subcloud already has, or one that failed)
+    # would make the upload fail with 'Release ... already exists'. Keep only
+    # the selected files.
+    - name: Find the files left in the staging directory on {{ inventory_hostname }}
+      find:
+        paths: "{{ sw_deploy_staging_dir }}"
+        file_type: any
+      register: sw_deploy_stale_files
+      become: true
+
+    - name: Remove the files that are not selected from the staging directory
+      file:
+        path: "{{ item }}"
+        state: absent
+      loop: >-
+        {{ sw_deploy_stale_files.files | map(attribute='path')
+        | map('basename') | difference(sw_deploy_selected.files)
+        | map('regex_replace', '^', sw_deploy_staging_dir ~ '/') | list }}
+      become: true
+
+    # synchronize is the Ansible wrapper around the rsync binary, and
+    # mode: push runs rsync on the system controller with the subcloud as the
+    # destination, as the sysadmin connection user. The rsync_opts below are
+    # passed to that rsync command line. The selected files are listed in a
+    # temporary file on the system controller and sent with one rsync
+    # (--files-from), so there is one SSH connection and one rsync negotiation
+    # instead of one per file. A retry resends the whole list, and rsync skips
+    # the files that were already transferred completely (same size and mtime).
+    - name: Transfer the selected release files from the system controller dc-vault
+      block:
+        - name: Create the temporary file for the list of selected files
+          tempfile:
+            state: file
+            prefix: sw_deploy_files_
+          register: sw_deploy_file_list
+          delegate_to: localhost
+
+        - name: Write the list of selected files
+          copy:
+            content: "{{ sw_deploy_selected.files | join('\n') }}\n"
+            dest: "{{ sw_deploy_file_list.path }}"
+            mode: "0600"
+          delegate_to: localhost
+
+        - name: Send the selected files in one rsync
+          synchronize:
+            mode: push
+            src: "{{ sw_deploy_vault_dir }}/"
+            dest: "{{ sw_deploy_staging_dir }}/"
+            # --whole-file skips the delta/checksum algorithm since files are
+            # transferred whole over the management network.
+            rsync_opts:
+              - "--whole-file"
+              - "--files-from={{ sw_deploy_file_list.path }}"
+          register: sw_deploy_transfer
+          retries: 3
+          delay: 5
+          until: sw_deploy_transfer is succeeded
+      always:
+        - name: Remove the temporary file for the list of selected files
+          file:
+            path: "{{ sw_deploy_file_list.path }}"
+            state: absent
+          delegate_to: localhost
+          when: sw_deploy_file_list.path is defined
+
+    # ---------------------------------------------------------------------------
+    # The major release feed must exist before USM accepts a patch of that major,
+    # and a single 'software upload-dir' of an ISO and patches does not create it
+    # in time ("the major release feed is not present"). So the upload has two
+    # phases:
+    #   1. the ISO and its .sig, with one 'software upload' call (both files must
+    #      be in the same call), then wait until the ISO release is 'available';
+    #   2. the patches, with 'software upload-dir' of the staging directory (the
+    #      ISO files were removed from it in phase 1), or 'software upload
+    #      --local <patch files>' if 'upload-dir' has no --local.
+    # ---------------------------------------------------------------------------
+    - name: Set the upload facts for {{ inventory_hostname }}
+      set_fact:
+        sw_deploy_iso_files: >-
+          {{ (sw_deploy_selected.release_files[sw_deploy_selected.iso_release_id]
+              if sw_deploy_selected.iso_release_id else []) }}
+        sw_deploy_patch_release_ids: >-
+          {{ sw_deploy_selected.release_ids
+             | difference([sw_deploy_selected.iso_release_id]) }}
+        sw_deploy_patch_count: >-
+          {{ sw_deploy_selected.files | select('search', '\.patch$') | list | length }}
+        # The patch files, in version order (the order of the helper's files).
+        sw_deploy_patch_files: >-
+          {{ sw_deploy_selected.files | select('search', '\.patch$') | list }}
+
+    # '--local' tells USM to read the staged files in place on the node instead
+    # of streaming the file bytes to the API (which the server would otherwise
+    # copy into /scratch/upload_files). 'software upload --local' is always
+    # supported. An earlier release may not have 'upload-dir --local'; the
+    # patches are then uploaded with 'software upload --local <files>' (see
+    # phase 2).
+    - name: Check whether software upload-dir supports --local on {{ inventory_hostname }}
+      shell: >-
+        source /etc/platform/openrc;
+        {{ software_bin }} upload-dir -h | grep -q -- '--local'
+      args:
+        executable: /bin/bash
+      register: sw_deploy_local_supported
+      changed_when: false
+      failed_when: false
+      become: true
+      when: sw_deploy_patch_release_ids | length > 0
+
+    # Phase 1: the ISO and its .sig.
+    - name: Upload the ISO
+      when: sw_deploy_iso_files | length > 0
+      block:
+        - name: Build the software upload command for {{ inventory_hostname }}
+          set_fact:
+            sw_deploy_iso_upload_cmd: >-
+              {{ software_bin }} upload --local
+              {{ sw_deploy_iso_files
+                 | map('regex_replace', '^', sw_deploy_staging_dir ~ '/')
+                 | map('quote') | join(' ') }}
+
+        - name: Log the software upload command for {{ inventory_hostname }}
+          debug:
+            msg: "Running on {{ inventory_hostname }}: {{ sw_deploy_iso_upload_cmd }}"
+
+        - name: Upload the ISO on {{ inventory_hostname }}
+          shell: >-
+            source /etc/platform/openrc;
+            {{ sw_deploy_iso_upload_cmd }}
+          args:
+            executable: /bin/bash
+          register: sw_deploy_iso_upload
+          changed_when: true
+          failed_when: false
+          become: true
+
+        - name: Log the ISO upload result on {{ inventory_hostname }}
+          debug:
+            msg:
+              - "rc: {{ sw_deploy_iso_upload.rc }}"
+              - "stdout: {{ sw_deploy_iso_upload.stdout_lines | default([]) }}"
+              - "stderr: {{ sw_deploy_iso_upload.stderr_lines | default([]) }}"
+
+        - name: Fail if software upload failed on {{ inventory_hostname }}
+          fail:
+            msg: >-
+              software upload {{ sw_deploy_iso_files | join(' ') }} failed on
+              {{ inventory_hostname }} (rc={{ sw_deploy_iso_upload.rc }}):
+              {{ sw_deploy_iso_upload.stderr | default('') }} {{ sw_deploy_iso_upload.stdout | default('') }}
+          when: sw_deploy_iso_upload.rc != 0
+
+        - name: Wait for the ISO release to become available on {{ inventory_hostname }}
+          include_tasks: wait_releases.yml
+          vars:
+            sw_deploy_wait_ids: "{{ [sw_deploy_selected.iso_release_id] }}"
+            sw_deploy_wait_minutes: "{{ sw_deploy_iso_upload_max_minutes }}"
+            sw_deploy_wait_command: software upload
+
+    # The pre-upgrade-deploy commit of the ISO release is built right after the
+    # ISO is uploaded, before the patches are uploaded.
+    - name: Run the software deploy prestage right after the ISO upload
+      include_tasks: deploy_prestage.yml
+      when:
+        - sw_deploy_iso_files | length > 0
+        - prestage_reason == 'for_sw_deploy' or (pre_upgrade_deploy | default(false) | bool)
+
+    - name: Remember that the pre-upgrade-deploy prestage was done
+      set_fact:
+        sw_deploy_pud_done: true
+      when:
+        - sw_deploy_iso_files | length > 0
+        - prestage_reason == 'for_sw_deploy' or (pre_upgrade_deploy | default(false) | bool)
+
+    # Phase 2: the patches, then poll each uploaded release. With
+    # 'upload-dir --local' one call uploads the staging directory. If this
+    # release has no 'upload-dir --local', one 'software upload --local
+    # <patch files>' call uploads the patches.
+    - name: Upload the patches
+      when: sw_deploy_patch_release_ids | length > 0
+      block:
+        - name: Choose the software command to upload the patches on {{ inventory_hostname }}
+          set_fact:
+            sw_deploy_patch_use_upload: "{{ sw_deploy_local_supported.rc != 0 }}"
+
+        - name: Build the software command to upload the patches for {{ inventory_hostname }}
+          set_fact:
+            sw_deploy_upload_cmd: >-
+              {{ software_bin }}
+              {{ ('upload --local '
+                  ~ (sw_deploy_patch_files
+                     | map('regex_replace', '^', sw_deploy_staging_dir ~ '/')
+                     | map('quote') | join(' ')))
+                 if sw_deploy_patch_use_upload | bool
+                 else ('upload-dir --local ' ~ (sw_deploy_staging_dir | quote)) }}
+
+        - name: Log the software command to upload the patches for {{ inventory_hostname }}
+          debug:
+            msg: "Running on {{ inventory_hostname }}: {{ sw_deploy_upload_cmd }}"
+
+        - name: Upload the patches on {{ inventory_hostname }}
+          shell: >-
+            source /etc/platform/openrc;
+            {{ sw_deploy_upload_cmd }}
+          args:
+            executable: /bin/bash
+          register: sw_deploy_upload
+          changed_when: true
+          failed_when: false
+          become: true
+
+        - name: Log the upload result on {{ inventory_hostname }}
+          debug:
+            msg:
+              - "rc: {{ sw_deploy_upload.rc }}"
+              - "stdout: {{ sw_deploy_upload.stdout_lines | default([]) }}"
+              - "stderr: {{ sw_deploy_upload.stderr_lines | default([]) }}"
+
+        - name: Fail if the patch upload failed on {{ inventory_hostname }}
+          fail:
+            msg: >-
+              {{ sw_deploy_upload_cmd }} failed on
+              {{ inventory_hostname }} (rc={{ sw_deploy_upload.rc }}):
+              {{ sw_deploy_upload.stderr | default('') }} {{ sw_deploy_upload.stdout | default('') }}
+          when: sw_deploy_upload.rc != 0
+
+        # The wait limit is the number of .patch files x
+        # sw_deploy_patch_upload_max_minutes.
+        - name: Wait for the patch releases to become available on {{ inventory_hostname }}
+          include_tasks: wait_releases.yml
+          vars:
+            sw_deploy_wait_ids: "{{ sw_deploy_patch_release_ids }}"
+            sw_deploy_wait_minutes: >-
+              {{ (sw_deploy_patch_count | int) * (sw_deploy_patch_upload_max_minutes | int) }}
+            sw_deploy_wait_command: "{{ 'software upload' if sw_deploy_patch_use_upload | bool else 'software upload-dir' }}"
+
+# ---------------------------------------------------------------------------
+# Deploy prestage (deploy_prestage.yml): for a pre-upgrade-deploy it already ran
+# right after the ISO upload; otherwise (the metapackage_overrides, or a
+# for_sw_deploy_mp pre-upgrade-deploy that had no ISO to upload) it runs here.
+# ---------------------------------------------------------------------------
+- name: Run the software deploy prestage for {{ inventory_hostname }}
+  include_tasks: deploy_prestage.yml
+  when: not (sw_deploy_pud_done | default(false))

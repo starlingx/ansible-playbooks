@@ -1,6 +1,6 @@
 ---
 #
-# Copyright (c) 2022-2025 Wind River Systems, Inc.
+# Copyright (c) 2022-2026 Wind River Systems, Inc.
 #
 # SPDX-License-Identifier: Apache-2.0
 #
@@ -13,6 +13,14 @@
 # Usage:
 #   ansible-playbook prestage_sw_packages.yml -i <inventory-file> \
 #      -e "software_version=<MM.mm> prestage_reason=<for_install|for_sw_deploy>"
+#
+#   Custom metapackage deployment (for_sw_deploy_mp), extra vars as JSON:
+#      -e '{"software_version": "<MM.mm>", "prestage_reason": "for_sw_deploy_mp",
+#           "release_id": "<product-release-id>",
+#           "metapackage_overrides": ["<metapackage-release>", ...]}'
+#   or, for the pre-upgrade-deploy metapackages of a (patched) major release:
+#      -e '{"software_version": "<MM.mm>", "prestage_reason": "for_sw_deploy_mp",
+#           "release_id": "<product-release-id>", "pre_upgrade_deploy": true}'
 
 - hosts: all
   gather_facts: false
@@ -21,13 +29,17 @@
     prestage_type: "packages"
     prestage_reason: for_install
     platform_backup_dir: /opt/platform-backup
+    # dc-vault of the release files: /opt/dc-vault/software/<YY.MM> on the
+    # system controller (source) and on the subcloud (destination).
+    system_controller_vault_software_dir: /opt/dc-vault/software
+    subcloud_staging_dir: /opt/dc-vault/software
     for_install_flag_file: ".ostree_rsync_completed"
 
   roles:
     - role: prestage/prepare-env
 
-    - role: prestage/sync-software-metadata
-      when: prestage_reason == 'for_sw_deploy'
+    - role: prestage/prestage-sw-deploy
+      when: prestage_reason in ['for_sw_deploy', 'for_sw_deploy_mp']
       vars:
         ansible_become_pass: "{{ ansible_ssh_pass }}"
 
