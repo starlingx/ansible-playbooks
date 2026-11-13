@@ -1,0 +1,57 @@
+---
+#
+# Copyright (c) 2026 Wind River Systems, Inc.
+#
+# SPDX-License-Identifier: Apache-2.0
+#
+# SUB-TASKS DESCRIPTION:
+#   Persist keyring data from the temporary work dir to the LUKS filesystem.
+#   Must run before any service that reads the keyring (containerd
+#   configuration, Keystone, Barbican).
+#
+
+# Keyring config
+- block:
+  - name: Check if keyring data has been persisted
+    stat:
+      path: "{{ keyring_workdir }}"
+    register: tmp_keyring
+
+# Enhanced keyring security - Move to LUKS filesystem
+  - name: Migrate keyring to LUKS filesystem
+    block:
+    - name: Ensure keyring directory path exists on the LUKS FS
+      file:
+        path: "{{ luks_fs_dir }}controller/.keyring/{{ software_version }}"
+        state: directory
+        mode: 0755
+        owner: root
+        group: sys_protected
+
+    - name: Copy keyring files to LUKS FS from workdir
+      copy:
+        src: "{{ keyring_workdir }}/"
+        dest: "{{ luks_fs_dir }}controller/.keyring/{{ software_version }}/python_keyring/"
+        owner: root
+        group: sys_protected
+        mode: preserve
+        remote_src: yes
+
+    - name: Delete the temporary keyring work dir
+      file:
+        path: "{{ keyring_workdir }}"
+        state: absent
+    when: tmp_keyring.stat.exists
+  when: save_password
+
+# Need to wait until keyring data is persisted before allowing the
+# subcloud to be aborted again, since the puppet bootstrap manifest
+# is only aplied at the initial play. If aborting before this, it
+# won't be possible to source the openrc credentials and the subcloud
+# would need to be reinstalled.
+- name: Remove unabortable flag for {{ inventory_hostname }}
+  file:
+    path: "{{ override_files_dir }}/.{{ inventory_hostname }}_deploy_not_abortable"
+    state: absent
+  when: distributed_cloud_role  == 'subcloud'
+  delegate_to: localhost

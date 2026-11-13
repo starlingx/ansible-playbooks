@@ -1,0 +1,34 @@
+---
+#
+# Copyright (c) 2026 Wind River Systems, Inc.
+#
+# SPDX-License-Identifier: Apache-2.0
+#
+# SUB-TASK DESCRIPTION:
+#   persist the central registry certificate to the shared filesystem
+#   (config_permdir) for the mate on a subcloud, after config_permdir
+#   is available.
+#
+
+- name: Create the shared filesystem directory for central
+  file:
+    path: "{{ config_permdir }}/registry.central"
+    state: directory
+    recurse: yes
+    mode: 0700
+
+- name: Store the central certificate to the shared filesystem
+  copy:
+    src: "{{ docker_cert_dir }}/registry.central:9001/registry-cert.crt"
+    dest: "{{ config_permdir }}/registry.central/registry-cert.crt"
+    remote_src: yes
+    mode: preserve
+  when: mode == 'bootstrap'
+
+- block:
+  - name: Restore registry.central certs (opt/platform/config/...)
+    command: >-
+      tar -C {{ config_permdir }} -xpf {{ restore_data_file }} --wildcards
+      --overwrite --transform='s,{{ archive_config_permdir }},,' '{{ archive_config_permdir }}/registry.central*'
+
+  when: mode == 'restore'

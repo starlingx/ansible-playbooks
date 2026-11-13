@@ -1,0 +1,17 @@
+---
+#
+# Copyright (c) 2026 Wind River Systems, Inc.
+#
+# SPDX-License-Identifier: Apache-2.0
+#
+# SUB-TASK DESCRIPTION:
+#   persist the k8s-coredump-handler config to the shared filesystem
+#   (config_permdir) for other nodes, after config_permdir is available.
+#
+
+- name: Make k8s-coredump-config.json file available for other nodes config
+  template:
+    src: "k8s-coredump-conf.json.j2"
+    dest: /opt/platform/config/{{ software_version }}/k8s-coredump-conf.json
+    mode: 0700
+  when: os_release == 'debian'

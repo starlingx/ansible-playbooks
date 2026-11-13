@@ -1,6 +1,6 @@
 ---
 #
-# Copyright (c) 2019-2025 Wind River Systems, Inc.
+# Copyright (c) 2019-2026 Wind River Systems, Inc.
 #
 # SPDX-License-Identifier: Apache-2.0
 #
@@ -8,52 +8,6 @@
 #   This role is to persist the bootstrap configurations on filesystem and
 #   system inventory database.
 #
-
-# Keyring config
-- block:
-  - name: Check if keyring data has been persisted
-    stat:
-      path: "{{ keyring_workdir }}"
-    register: tmp_keyring
-
-# Enhanced keyring security - Move to LUKS filesystem
-  - name: Migrate keyring to LUKS filesystem
-    block:
-    - name: Ensure keyring directory path exists on the LUKS FS
-      file:
-        path: "{{ luks_fs_dir }}controller/.keyring/{{ software_version }}"
-        state: directory
-        mode: 0755
-        owner: root
-        group: sys_protected
-
-    - name: Copy keyring files to LUKS FS from workdir
-      copy:
-        src: "{{ keyring_workdir }}/"
-        dest: "{{ luks_fs_dir }}controller/.keyring/{{ software_version }}/python_keyring/"
-        owner: root
-        group: sys_protected
-        mode: preserve
-        remote_src: yes
-
-    - name: Delete the temporary keyring work dir
-      file:
-        path: "{{ keyring_workdir }}"
-        state: absent
-    when: tmp_keyring.stat.exists
-  when: save_password
-
-# Need to wait until keyring data is persisted before allowing the
-# subcloud to be aborted again, since the puppet bootstrap manifest
-# is only aplied at the initial play. If aborting before this, it
-# won't be possible to source the openrc credentials and the subcloud
-# would need to be reinstalled.
-- name: Remove unabortable flag for {{ inventory_hostname }}
-  file:
-    path: "{{ override_files_dir }}/.{{ inventory_hostname }}_deploy_not_abortable"
-    state: absent
-  when: distributed_cloud_role  == 'subcloud'
-  delegate_to: localhost
 
 - name: Ensure replicated config parent directories exist
   file:
@@ -66,6 +20,15 @@
   loop:
     - { path: "{{ config_permdir }}", owner: "root", group: "root" }
     - { path: "{{ sysinv_permdir }}", owner: "sysinv", group: "sysinv" }
+
+- include_tasks: save_local_dns.yml
+
+- include_tasks: save_local_registry.yml
+
+- include_tasks: save_central_registry_cert.yml
+  when: distributed_cloud_role == 'subcloud'
+
+- include_tasks: save_coredump_config.yml
 
 - name: Get list of new config files
   find:
@@ -638,3 +601,40 @@
   include_role:
     name: common/mount-ceph-data
   when: mode == 'restore'
+
+# The kernel loopback addresses are added early in
+# bringup-infra-services/tasks/bringup_networking.yml, but the sysinv-side lo
+# interface and its mgmt/cluster-host network assignments must still be
+# created here. This needs the sysinv API, which is not available until the
+# flock services are up, so it cannot move to bringup-infra-services with the
+# rest of the networking. Without it Deployment Manager fails to reconcile
+# controller-0 ('unable to find loopback interface: lo') and the host is never
+# unlocked. Runs after shutdown_services.yml so that, on the replay path, the
+# host-if-delete of lo is followed by this re-add.
+- name: Prepare for adding loopback interface
+  set_fact:
+    add_items:
+      - source /etc/platform/openrc; system host-if-add controller-0 lo virtual none lo -c platform -m 1500
+      - source /etc/platform/openrc; system interface-network-assign controller-0 lo mgmt
+      - source /etc/platform/openrc; system interface-network-assign controller-0 lo cluster-host
+
+- name: Add loopback interface via system
+  shell: "{{ item }}"
+  register: add_loopback
+  failed_when: false
+  loop: "{{ add_items }}"
+
+- name: Fail if adding loopback interface failed
+  fail:
+    msg: "{{ item.item }} failed for reason: {{ item.stderr }}."
+  when: item.rc != 0 and not incomplete_bootstrap and "already assigned" not in item.stderr
+  loop: "{{ add_loopback.results }}"
+
+# Verify controller-0 reached online state; uses system CLI so must run after
+# the sysinv DB is populated (persist-config).
+- name: Check controller-0 is in online state
+  shell: source /etc/platform/openrc; system host-show controller-0 --column availability --format value
+  register: check_online
+  retries: 15
+  delay: 10
+  until: check_online.stdout == "online"
