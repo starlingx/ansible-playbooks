@@ -1,0 +1,29 @@
+---
+#
+# Copyright (c) 2026 Wind River Systems, Inc.
+#
+# SPDX-License-Identifier: Apache-2.0
+#
+# SUB-TASK DESCRIPTION:
+#   Remove the member pairs of the other controllers restored from the
+#   backup. The restore runs on controller-0, and each other controller
+#   issues its own pair at unlock, so its private key stays on that host.
+
+- name: Find the other controllers' etcd member pairs restored from the backup
+  find:
+    paths: /etc/etcd
+    patterns:
+      - "etcd-fixed-*.crt"
+      - "etcd-fixed-*.key"
+      - "etcd-fixed-*.csr"
+    excludes:
+      - "etcd-fixed-0.*"
+  register: etcd_peer_member_files
+
+- name: Remove the other controllers' etcd member pairs
+  file:
+    path: "{{ item.path }}"
+    state: absent
+  loop: "{{ etcd_peer_member_files.files }}"
+  loop_control:
+    label: "{{ item.path }}"
