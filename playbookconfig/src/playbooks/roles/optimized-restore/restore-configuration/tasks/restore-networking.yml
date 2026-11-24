@@ -21,6 +21,44 @@
         tar --use-compress-program=pigz -C / --overwrite
         -xpf {{ platform_backup_fqpn | quote }} {{ network_scripts.lstrip('/') | quote }}
 
+    # A backup taken on another controller carries the labels for that
+    # controller's unit addresses, but the restore runs on controller-0 and
+    # the unlock does not remove them. Drop them before the interfaces are
+    # brought up, keeping base and VLAN interfaces.
+    - block:
+      - name: Collect the unit addresses of the other controllers
+        set_fact:
+          peer_unit_addresses: >-
+            {{ system_values | dict2items
+               | selectattr('key', 'match',
+                            '^platform::network::[a-z_]+::(ipv[46]::)?params::controller(?!0_)[0-9]+_address$')
+               | map(attribute='value') | select | map('string') | unique | list }}
+
+      - name: Drop restored labels that hold another controller's unit address
+        script: >-
+          roles/optimized-restore/restore-configuration/files/drop_peer_unit_labels.py
+          {{ network_scripts | quote }}
+          {{ peer_unit_addresses | map('quote') | join(' ') }}
+        args:
+          executable: /usr/bin/python3
+        register: dropped_peer_labels
+        when: peer_unit_addresses | length > 0
+
+      - name: Read the dropped labels and their gateways
+        set_fact:
+          dropped_peer: "{{ dropped_peer_labels.stdout | from_json }}"
+        when:
+          - dropped_peer_labels is defined
+          - dropped_peer_labels.stdout | default('') | length > 0
+
+      - name: Show the dropped labels
+        debug:
+          var: dropped_peer.dropped
+          verbosity: 1
+        when: dropped_peer is defined
+
+      when: backup_taken_from | default('controller-0') != 'controller-0'
+
     - name: Validate OAM IP is not assigned to a wrong interface
       script: roles/optimized-restore/restore-configuration/files/validate_oam_interface.py {{ network_scripts }}
       args:
@@ -30,8 +68,8 @@
 
     - name: Set OAM validation failed flag
       set_fact:
-        oam_validation_failed: "{{ oam_validation_result.stdout is defined and
-                                   oam_validation_result.stdout.strip() == 'False' }}"
+        oam_validation_failed: >-
+          {{ oam_validation_result.stdout | default('') | trim == 'False' }}
 
     - name: Warn if OAM IP address is on a wrong interface
       debug:
@@ -47,6 +85,20 @@
         chdir: /etc/network/interfaces.d/
       async: 240
       poll: 5
+
+    # A dropped label can be the only one that carried the default gateway.
+    # Add it back for the restore window only: the unlock reboots this host
+    # and its own interface config sets the gateway from then on.
+    - name: Restore the default route of the dropped labels
+      shell: >-
+        ip {{ '-6' if ':' in item.gateway else '-4' }} route show default | grep -q . ||
+        ip {{ '-6' if ':' in item.gateway else '-4' }} route replace default
+        via {{ item.gateway | quote }} dev {{ item.device | quote }}
+      loop: "{{ dropped_peer.gateways | default([]) }}"
+      when:
+        - dropped_peer is defined
+        - item.gateway is defined
+        - item.device is defined
 
   when: previous_software_version != '21.12'
 
