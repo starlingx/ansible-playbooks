@@ -16,9 +16,6 @@
   become: true
   tasks:
 
-    - name: Restart ipsec-server on current controller
-      command: pmon-restart ipsec-server
-
     - name: Get current hostname
       command: cat /etc/hostname
       register: current_hostname
@@ -29,9 +26,55 @@
         inactive_controller: >-
           {% if current_hostname.stdout | trim == 'controller-0' %}controller-1{% else %}controller-0{% endif %}
 
+    # pmon-restart only sends a UDP request to pmond and returns immediately.
+    # pmond later runs 'systemctl restart ipsec-server' asynchronously, so the
+    # pre-restart PIDs are captured here and the new PIDs are polled below.
+    - name: Record ipsec-server PID on current controller
+      command: systemctl show -p MainPID --value ipsec-server
+      register: local_pid_before
+      changed_when: false
+
+    - name: Record ipsec-server PID on inactive controller
+      command: systemctl show -p MainPID --value ipsec-server
+      register: peer_pid_before
+      changed_when: false
+      delegate_to: "{{ inactive_controller }}"
+      # The play uses connection: local, which delegated tasks inherit.
+      # Force SSH so the command actually runs on the inactive controller.
+      vars:
+        ansible_connection: ssh
+
+    - name: Restart ipsec-server on current controller
+      command: pmon-restart ipsec-server
+
     - name: Restart ipsec-server on the inactive controller
       command: pmon-restart ipsec-server
       delegate_to: "{{ inactive_controller }}"
+      vars:
+        ansible_connection: ssh
+
+    - name: Wait for ipsec-server restart on current controller
+      command: systemctl show -p MainPID --value ipsec-server
+      register: local_pid_after
+      changed_when: false
+      until: >-
+        local_pid_after.stdout | int != 0 and
+        local_pid_after.stdout != local_pid_before.stdout
+      retries: 15
+      delay: 1
+
+    - name: Wait for ipsec-server restart on inactive controller
+      command: systemctl show -p MainPID --value ipsec-server
+      register: peer_pid_after
+      changed_when: false
+      until: >-
+        peer_pid_after.stdout | int != 0 and
+        peer_pid_after.stdout != peer_pid_before.stdout
+      retries: 15
+      delay: 1
+      delegate_to: "{{ inactive_controller }}"
+      vars:
+        ansible_connection: ssh
 
     # get_all_hostnames.py was introduced in the load started to support ipsec
     - name: Get hostnames list
@@ -51,4 +94,8 @@
   become: true
   tasks:
     - name: Run ipsec-client against pxecontroller
-      command: ipsec-client -d -o 2 pxecontroller
+      command: ipsec-client -o 2 pxecontroller
+      register: ipsec_client_result
+      until: ipsec_client_result.rc == 0
+      retries: 2
+      delay: 5
