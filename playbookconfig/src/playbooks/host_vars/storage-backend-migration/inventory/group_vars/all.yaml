@@ -9,7 +9,7 @@
 #################
 
 common_images:
-  ceph_config_helper: registry.local:9001/docker.io/openstackhelm/ceph-config-helper:ubuntu_jammy_18.2.2-1-20240312
+  stx_storage_utils: registry.local:9001/docker.io/starlingx/stx-storage-utils:stx.14.0-v1.0.0-trixie
   dar_backup: registry.local:9001/docker.io/per2jensen/dar-backup:0.5.26-2
   rsync: registry.local:9001/docker.io/starlingx/stx-debian-dev:stx.9.0-v1.0.0
 
