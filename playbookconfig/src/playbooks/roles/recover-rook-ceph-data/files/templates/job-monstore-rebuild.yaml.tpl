@@ -28,6 +28,10 @@ spec:
         key: node-role.kubernetes.io/control-plane
       restartPolicy: OnFailure
       volumes:
+      - name: kubectl-bin
+        hostPath:
+          path: /usr/bin/kubectl
+          type: File
       - name: rook-data
         hostPath:
           path: /var/lib/ceph
@@ -59,7 +63,7 @@ spec:
           type: DirectoryOrCreate
       initContainers:
         - name: provision
-          image: $CEPH_CONFIG_HELPER_IMAGE
+          image: $CEPH_IMAGE
           command: ["/bin/bash", "-c"]
           args:
             - |
@@ -103,7 +107,7 @@ spec:
             mountPath: /tmp/ceph
       containers:
         - name: monstore-rebuild
-          image: $CEPH_CONFIG_HELPER_IMAGE
+          image: $CEPH_IMAGE
           command: ["/bin/bash", "-c"]
           args:
             - |
@@ -131,6 +135,9 @@ spec:
             readOnlyRootFilesystem: false
             runAsUser: 0
           volumeMounts:
+          - name: kubectl-bin
+            mountPath: /usr/bin/kubectl
+            readOnly: true
           - name: rook-data
             mountPath: /var/lib/rook
           - name: devices
