@@ -116,6 +116,11 @@ data:
         timeout=600  # Timeout for commands related to "scan"
       fi
 
+      # Timeout set by the caller
+      if [ -n "${CEPH_CMD_TIMEOUT}" ]; then
+        timeout=${CEPH_CMD_TIMEOUT}
+      fi
+
       # Try running the command 3 times
       for i in {1..3}; do
         cmd_output=$(timeout "$timeout" "$@" 2>&1)
@@ -129,6 +134,11 @@ data:
 
       # Do not fail recovery if it is config or scan command.
       if [[ "$@" =~ (config|scan) ]]; then
+        return $rc
+      fi
+
+      # Do not fail recovery if the command is optional
+      if [ "${CEPH_CMD_OPTIONAL}" == true ]; then
         return $rc
       fi
       fail "command '$@' failed (rc=${rc}): ${cmd_output}"
@@ -201,6 +211,62 @@ data:
       done
     }
 
+    # The monstore rebuild loses the FSMap, so the new mds may reuse an old
+    # incarnation and its writes be dropped by the OSDs as duplicates.
+
+    # Updates MAX_MDS_INC from the PG log of a stopped OSD (optional)
+    update_max_mds_incarnation() {
+      local osd_dir="$1"
+      local osdmap=/tmp/osdmap
+      local osdmap_dump pools pgs pg reqids inc
+      # "--no-mon-config" would get the 30s timeout of "config"
+      local CEPH_CMD_OPTIONAL=true CEPH_CMD_TIMEOUT=180
+
+      if ! exec_ceph_cmd ceph-objectstore-tool --data-path ${osd_dir} --no-mon-config --op get-osdmap --file ${osdmap}; then
+        echo "WARNING: unable to get the osdmap of ${osd_dir}. Skipping mds incarnation check."
+        return 0
+      fi
+      if ! exec_ceph_cmd osdmap_dump osdmaptool ${osdmap} --print; then
+        echo "WARNING: unable to read the osdmap of ${osd_dir}. Skipping mds incarnation check."
+        rm -f ${osdmap}
+        return 0
+      fi
+
+      # CephFS pools of every tier: kube-cephfs[-<tier>]-{metadata,data}
+      pools=$(echo "${osdmap_dump}" | awk "/^pool [0-9]+ 'kube-cephfs(-[^']+)?-(metadata|data)'/ {print \$2}")
+      rm -f ${osdmap}
+
+      if ! exec_ceph_cmd pgs ceph-objectstore-tool --data-path ${osd_dir} --no-mon-config --op list-pgs; then
+        echo "WARNING: unable to list the PGs of ${osd_dir}. Skipping mds incarnation check."
+        return 0
+      fi
+
+      for pg in ${pgs}; do
+        if ! echo "${pools}" | grep -qx "${pg%%.*}"; then
+          continue
+        fi
+
+        if ! exec_ceph_cmd reqids bash -c "set -o pipefail; \
+            ceph-objectstore-tool --data-path ${osd_dir} --no-mon-config --pgid ${pg} --op log \
+            | { grep -o 'mds\.[0-9]\+\.[0-9]\+:' || true; } | sort -u"; then
+          echo "WARNING: unable to get the PG log of ${pg} (${osd_dir}). Skipping mds incarnation check."
+          return 0
+        fi
+
+        for inc in $(echo "${reqids}" | cut -d. -f3 | tr -d ':'); do
+          if [[ "${inc}" =~ ^[0-9]+$ ]] && [ "${inc}" -gt "${MAX_MDS_INC}" ]; then
+            MAX_MDS_INC=${inc}
+          fi
+        done
+      done
+    }
+
+    # Saves MAX_MDS_INC of this host in the recovery configmap
+    save_max_mds_incarnation() {
+      local patch=$(printf '{"data": {"mds_max_incarnation_%s": "%s"}}' "${HOSTNAME}" "$1")
+      exec_k8s_cmd kubectl -n rook-ceph patch configmap rook-ceph-recovery --type=merge -p "$patch"
+    }
+
     # Update the "status" of the rook-ceph-recovery configmap
     update_status() {
       check_failure
@@ -232,6 +298,68 @@ data:
     #!/bin/bash
     source /tmp/mount/common.sh
     set -x
+
+    # Sets epoch and session_timeout of the given filesystem
+    get_fsmap_info() {
+      local fs_dump
+      exec_ceph_cmd fs_dump ceph fs dump --format json
+      fs_dump=$(echo "${fs_dump}" | grep '^{')
+      epoch=$(echo "${fs_dump}" | jq -r '.epoch // empty')
+      session_timeout=$(echo "${fs_dump}" | jq -r --arg fs "$1" \
+          '.filesystems[] | select(.mdsmap.fs_name == $fs) | .mdsmap.session_timeout // empty')
+    }
+
+    # Raises the FSMap epoch up to the target (optional)
+    raise_fsmap_epoch() {
+      local fs_name="$1"
+      local target="$2"
+      local epoch session_timeout orig_timeout value prev i round failed=false
+      local CEPH_CMD_OPTIONAL=true
+
+      get_fsmap_info ${fs_name}
+      if [ -z "${epoch}" ] || [ -z "${session_timeout}" ]; then
+        echo "WARNING: unable to get the FSMap epoch. Skipping the FSMap epoch raise."
+        return 0
+      fi
+
+      if [ "${epoch}" -ge "${target}" ]; then
+        echo "FSMap epoch ${epoch} is already above the mds incarnations kept in the OSDs (target ${target})."
+        return 0
+      fi
+      echo "FSMap epoch before: ${epoch}, target: ${target} ($(date '+%H:%M:%S.%N'))"
+
+      # Speeds up the FSMap changes
+      trap 'timeout 30 ceph config rm mon paxos_propose_interval' EXIT
+      exec_ceph_cmd ceph config set mon paxos_propose_interval 0.01
+
+      # Each session_timeout change creates a new epoch
+      orig_timeout=${session_timeout}
+      value=${orig_timeout}
+      for round in {1..3}; do
+        prev=${epoch}
+        for i in $(seq ${epoch} $((target - 1))); do
+          [ "${value}" == "${orig_timeout}" ] && value=$((orig_timeout + 1)) || value=${orig_timeout}
+          if ! exec_ceph_cmd ceph fs set ${fs_name} session_timeout ${value}; then
+            failed=true
+            break
+          fi
+        done
+        get_fsmap_info ${fs_name}
+        if [ "${failed}" == true ] || [ -z "${epoch}" ] || [ "${epoch}" -ge "${target}" ] || [ "${epoch}" -le "${prev}" ]; then
+          break
+        fi
+      done
+      if [ "${value}" != "${orig_timeout}" ]; then
+        exec_ceph_cmd ceph fs set ${fs_name} session_timeout ${orig_timeout}
+      fi
+
+      if [ -z "${epoch}" ] || [ "${epoch}" -lt "${target}" ]; then
+        echo "WARNING: FSMap epoch ${epoch} did not reach the target ${target}."
+      fi
+      echo "FSMap epoch after: ${epoch} ($(date '+%H:%M:%S.%N'))"
+      exec_ceph_cmd ceph config rm mon paxos_propose_interval
+      trap - EXIT
+    }
 
     # Check if there was any recovery failure
     check_failure
@@ -287,6 +415,11 @@ data:
       exec_ceph_cmd ceph -s
 
       exec_k8s_cmd CEPHFS_SC kubectl get storageclasses -o jsonpath='{range .items[?(@.provisioner=="rook-ceph.cephfs.csi.ceph.com")]}{.metadata.name}{" "}{end}'
+
+      exec_k8s_cmd RECOVERY_DATA kubectl -n rook-ceph get configmap rook-ceph-recovery -o json
+      MAX_MDS_INC=$(echo "${RECOVERY_DATA}" | jq -r '[.data | to_entries[] | select(.key | startswith("mds_max_incarnation_")) | .value | tonumber] | max // 0')
+      echo "Highest mds incarnation kept in the OSDs: ${MAX_MDS_INC}"
+
       for SC in $CEPHFS_SC; do
         FS_NAME="kube-${SC}"
         DATA_POOL_NAME="kube-${SC}-data"
@@ -330,8 +463,42 @@ data:
             sleep 1
             done
         fi
+
+        raise_fsmap_epoch ${FS_NAME} $((MAX_MDS_INC + 1))
       done
 
+      # Avoids a failover when the operator sets the mds affinity
+      exec_k8s_cmd MDS_NAMES kubectl -n rook-ceph get deployment -l app=rook-ceph-mds -o jsonpath='{range .items[*]}{.metadata.labels.mds}{" "}{end}'
+      for SC in $CEPHFS_SC; do
+        for MDS in $MDS_NAMES; do
+          if [[ "$MDS" =~ ^kube-${SC}-[a-z]+$ ]]; then
+            exec_ceph_cmd ceph config set mds.${MDS} mds_join_fs kube-${SC}
+          fi
+        done
+      done
+
+      # Start one mds first, so it takes the rank alone
+      for SC in $CEPHFS_SC; do
+        FIRST_MDS=$(echo ${MDS_NAMES} | tr ' ' '\n' | grep -E "^kube-${SC}-[a-z]+$" | sort | head -1)
+        if [ -z "${FIRST_MDS}" ]; then
+          continue
+        fi
+        kubectl_scale_deployment app=rook-ceph-mds,mds=${FIRST_MDS} 1
+        MDS_ACTIVE=false
+        for i in {1..30}; do
+          exec_ceph_cmd MDS_STAT ceph mds stat
+          if [[ "$MDS_STAT" =~ "${FIRST_MDS}=up:active" ]]; then
+            MDS_ACTIVE=true
+            break
+          fi
+          sleep 5
+        done
+        if [ "${MDS_ACTIVE}" == false ]; then
+          echo "WARNING: mds ${FIRST_MDS} did not become active. Starting the remaining mds."
+        fi
+      done
+
+      # Start the remaining mds
       kubectl_scale_deployment app=rook-ceph-mds 1
       exec_ceph_cmd ceph -s
 
@@ -389,6 +556,44 @@ data:
     set -x
 
     source /tmp/mount/common.sh
+
+    # Writes an empty FSMap with the given epoch in the offline monstore (optional)
+    write_fsmap_epoch() {
+      local store="$1"
+      local epoch="$2"
+      local fsmap=/tmp/fsmap.bin
+      local fsmap_dump monstore_out hex
+      local CEPH_CMD_OPTIONAL=true CEPH_CMD_TIMEOUT=180
+
+      rm -rf ${store}/store.db.orig
+      cp -a ${store}/store.db ${store}/store.db.orig
+
+      # The epoch is encoded after the 6 bytes header
+      if ! exec_ceph_cmd ceph-dencoder type FSMap encode export ${fsmap}; then
+        echo "WARNING: unable to create the FSMap. Skipping the FSMap epoch."
+        return 1
+      fi
+      hex=$(printf '\\x%02x\\x%02x\\x%02x\\x%02x' $((epoch & 255)) $(((epoch >> 8) & 255)) \
+          $(((epoch >> 16) & 255)) $(((epoch >> 24) & 255)))
+      printf "${hex}" | dd of=${fsmap} bs=1 seek=6 count=4 conv=notrunc status=none
+      exec_ceph_cmd fsmap_dump ceph-dencoder type FSMap import ${fsmap} decode dump_json
+      if [ "$(echo "${fsmap_dump}" | jq -r '.epoch' 2>/dev/null)" != "${epoch}" ]; then
+        echo "WARNING: invalid FSMap created. Skipping the FSMap epoch."
+        return 1
+      fi
+
+      if ! exec_ceph_cmd ceph-kvstore-tool rocksdb ${store}/store.db set mdsmap ${epoch} in ${fsmap} || \
+         ! exec_ceph_cmd ceph-kvstore-tool rocksdb ${store}/store.db set mdsmap last_committed ver ${epoch} || \
+         ! exec_ceph_cmd ceph-kvstore-tool rocksdb ${store}/store.db set mdsmap first_committed ver ${epoch} || \
+         ! exec_ceph_cmd monstore_out ceph-monstore-tool ${store} get mdsmap -- --readable || \
+         ! echo "${monstore_out}" | grep -qx "e${epoch}"; then
+        echo "WARNING: unable to write the FSMap in the monstore. Skipping the FSMap epoch."
+        rm -rf ${store}/store.db
+        cp -a ${store}/store.db.orig ${store}/store.db
+        return 1
+      fi
+      echo "FSMap created in the monstore with epoch ${epoch}"
+    }
 
     wait_for_status "rebuilding-monstore"
 
@@ -503,6 +708,9 @@ data:
     FSID=$(echo "$FSID_B64" | base64 -d)
 
     CLUSTER_HAS_OSD=false
+
+    # Highest mds incarnation in the PG log of the OSDs on this host
+    MAX_MDS_INC=0
     for row in $(cat /tmp/ceph/osd_data | jq -r '.[] | @base64'); do
       _jq() {
         echo "${row}" | base64 -di | jq -r "${1}"
@@ -587,6 +795,9 @@ data:
 
       # Updates the monitor database with OSD data
       exec_ceph_cmd ceph-objectstore-tool --type bluestore --data-path ${OSD_DIR} --op update-mon-db --mon-store-path /tmp/monstore
+
+      update_max_mds_incarnation ${OSD_DIR}
+      echo "Highest mds incarnation in the PG log up to osd.${osd_id}: ${MAX_MDS_INC}"
     done
 
     # If no OSD with the cluster fsid was found,
@@ -594,6 +805,8 @@ data:
     if [ "${CLUSTER_HAS_OSD}" == false ]; then
       fail "No OSD belonging to the cluster was found on ${HOSTNAME}."
     fi
+
+    save_max_mds_incarnation ${MAX_MDS_INC}
 
     exec_ceph_cmd ceph auth export -o /tmp/export.keyring
 
@@ -605,6 +818,12 @@ data:
     # Rebuilding monitor data
     exec_ceph_cmd ceph-monstore-tool /tmp/monstore rebuild -- --keyring /tmp/export.keyring --monmap /tmp/ceph/monmap.bin
 
+    # Create the FSMap above the mds incarnations kept in the OSDs
+    FSMAP_WRITTEN=false
+    if [ "${MAX_MDS_INC}" -gt 0 ] && write_fsmap_epoch /tmp/monstore $((MAX_MDS_INC + 1)); then
+      FSMAP_WRITTEN=true
+    fi
+
     exec_ceph_cmd ceph -s
 
     kubectl_scale_deployment app=rook-ceph-osd 0
@@ -615,6 +834,16 @@ data:
     cp -ar /tmp/monstore/store.db /var/lib/rook/data/mon-${MON_NAME}/data
 
     kubectl_scale_deployment mon=${MON_NAME} 1
+
+    # Fall back to the monstore without FSMap if the mon does not respond
+    if [ "${FSMAP_WRITTEN}" == true ] && ! CEPH_CMD_OPTIONAL=true CEPH_CMD_TIMEOUT=30 exec_ceph_cmd ceph fs dump; then
+      echo "WARNING: the monitor is not responding with the created FSMap. Restoring the monstore without it."
+      kubectl_scale_deployment mon=${MON_NAME} 0
+      rm -rf /var/lib/rook/data/mon-${MON_NAME}/data/store.db
+      cp -ar /tmp/monstore/store.db.orig /var/lib/rook/data/mon-${MON_NAME}/data/store.db
+      kubectl_scale_deployment mon=${MON_NAME} 1
+    fi
+
     kubectl_scale_deployment app=rook-ceph-osd,topology-location-host=${HOSTNAME} 1
     kubectl_scale_deployment app=rook-ceph-mgr 1
 
@@ -675,6 +904,9 @@ data:
     FSID=$(echo "$FSID_B64" | base64 -d)
 
     CLUSTER_HAS_OSD=false
+
+    # Highest mds incarnation in the PG log of the OSDs on this host
+    MAX_MDS_INC=0
     for row in $(cat /tmp/ceph/osd_data | jq -r '.[] | @base64'); do
       _jq() {
         echo "${row}" | base64 -di | jq -r "${1}"
@@ -731,6 +963,24 @@ data:
         sleep ${TIME_RETRY}
       done
 
+      # The OSD dir is only activated after the OSD starts
+      OSD_DIR=/var/lib/rook/rook-ceph/${ceph_fsid}_${osd_uuid}
+      if [ ! -e ${OSD_DIR}/block ]; then
+        kubectl_scale_deployment osd=${osd_id} "" 1
+        for i in {1..60}; do
+          [ -e ${OSD_DIR}/block ] && break
+          sleep 5
+        done
+        kubectl_scale_deployment osd=${osd_id} 0
+      fi
+
+      if [ -e ${OSD_DIR}/block ]; then
+        update_max_mds_incarnation ${OSD_DIR}
+        echo "Highest mds incarnation in the PG log up to osd.${osd_id}: ${MAX_MDS_INC}"
+      else
+        echo "WARNING: osd.${osd_id} was not activated. Skipping its mds incarnation check."
+      fi
+
       kubectl_scale_deployment osd=${osd_id} 1
     done
 
@@ -739,6 +989,8 @@ data:
     if [ "${CLUSTER_HAS_OSD}" == false ]; then
       fail "No OSD belonging to the cluster was found on ${HOSTNAME}."
     fi
+
+    save_max_mds_incarnation ${MAX_MDS_INC}
 
     echo "osd keyring updated completed successfully."
     exit 0
