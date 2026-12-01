@@ -90,9 +90,20 @@
     opt/patching
   when: patching_restore_data_file is defined
 
-- name: Check if /boot is present in the backup
-  command:
-    cmd: "tar --use-compress-program=pigz -tf '{{ platform_backup_fqpn }}' boot/"
+# kernel.env and boot.env are restored from the backup only when the
+# kernels it names are installed. A backup taken on a load with a
+# different kernel names kernel files that do not exist, so both files
+# are regenerated before unlock instead (complete-restore).
+# rc 0: /boot is in the backup and its kernels are installed
+# rc 1: /boot is not in the backup
+# rc 2: /boot is in the backup but its kernels are not installed
+- name: Check if /boot is present in the backup and its kernels are installed
+  shell: >-
+    tar --use-compress-program=pigz -tf '{{ platform_backup_fqpn }}' boot/ > /dev/null || exit 1;
+    kernels=$(tar --use-compress-program=pigz -xOf '{{ platform_backup_fqpn }}' boot/1/kernel.env |
+    sed -n 's/^kernel\(_rollback\)\?=//p');
+    [ -n "$kernels" ] || exit 2;
+    for k in $kernels; do [ -f "/boot/1/$k" ] || exit 2; done
   failed_when: false
   register: boot_backup_found
 
@@ -100,8 +111,8 @@
   command:
     cmd: "tar --use-compress-program=pigz -C / -xpf '{{ platform_backup_fqpn }}' boot/"
   when:
-    - boot_backup_found.rc == 0
     - not upgrade_in_progress
+    - boot_backup_found.rc == 0
 
 - name: Migrate /boot from upgrade data
   block:
@@ -126,7 +137,7 @@
         - "^kernel_rollback=.*$"
 
   when:
-    - boot_backup_found.rc == 0
+    - boot_backup_found.rc in [0, 2]
     - upgrade_in_progress
 
 - name: Restore factory install files/directory
