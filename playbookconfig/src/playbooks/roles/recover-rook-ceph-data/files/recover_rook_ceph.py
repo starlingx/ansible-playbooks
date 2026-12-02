@@ -38,7 +38,6 @@ OSD_KEYRING_UPDATE_JOB_RESOURCE_FILENAME = "job-osd-keyring-update-{}.yaml"
 
 REGISTRY = "registry.local:9001"
 CEPH_IMAGE = "/".join([REGISTRY, "quay.io/ceph/ceph:v18.2.8"])
-CEPH_CONFIG_HELPER_IMAGE = "/".join([REGISTRY, "docker.io/openstackhelm/ceph-config-helper:ubuntu_jammy_18.2.2-1-20240312"])
 
 os.environ["KUBECONFIG"] = "/etc/kubernetes/admin.conf"
 
@@ -114,7 +113,7 @@ def recover():
     has_osd_keyring_update_job_str = str(len(hosts_with_osd) > 0).lower()
 
     operator_job_template = get_template(OPERATOR_JOB_TEMPLATE_FILENAME)
-    operator_job_resource = operator_job_template.safe_substitute({"CEPH_CONFIG_HELPER_IMAGE": CEPH_CONFIG_HELPER_IMAGE,
+    operator_job_resource = operator_job_template.safe_substitute({"CEPH_IMAGE": CEPH_IMAGE,
                                                                    "TARGET_HOSTNAME": recovery_target_host,
                                                                    "RECOVERY_TYPE": recovery_type,
                                                                    "HAS_MON_FLOAT": has_mon_float_str,
@@ -122,8 +121,7 @@ def recover():
     create_and_apply_k8s_resource(operator_job_resource, OPERATOR_JOB_RESOURCE_FILENAME)
 
     monstore_rebuild_job_template = get_template(MONSTORE_REBUILD_JOB_TEMPLATE_FILENAME)
-    monstore_rebuild_job_resource = monstore_rebuild_job_template.safe_substitute({"CEPH_CONFIG_HELPER_IMAGE": CEPH_CONFIG_HELPER_IMAGE,
-                                                                                   "CEPH_IMAGE": CEPH_IMAGE,
+    monstore_rebuild_job_resource = monstore_rebuild_job_template.safe_substitute({"CEPH_IMAGE": CEPH_IMAGE,
                                                                                    "TARGET_HOSTNAME": recovery_target_host,
                                                                                    "RECOVERY_TYPE": recovery_type,
                                                                                    "TARGET_MON_HOSTNAME": target_mon_hostname,
@@ -136,15 +134,14 @@ def recover():
     if recovery_type != "SINGLE_HOST":
         for target_host in hosts_with_osd:
             osd_keyring_update_job_template = get_template(OSD_KEYRING_UPDATE_TEMPLATE_FILENAME)
-            osd_keyring_update_job_resource = osd_keyring_update_job_template.safe_substitute({"CEPH_CONFIG_HELPER_IMAGE": CEPH_CONFIG_HELPER_IMAGE,
-                                                                                               "CEPH_IMAGE": CEPH_IMAGE,
+            osd_keyring_update_job_resource = osd_keyring_update_job_template.safe_substitute({"CEPH_IMAGE": CEPH_IMAGE,
                                                                                                "TARGET_HOSTNAME": target_host})
             create_and_apply_k8s_resource(osd_keyring_update_job_resource,
                                           OSD_KEYRING_UPDATE_JOB_RESOURCE_FILENAME.format(target_host))
 
         for mon_name, target_host in mons_to_clean.items():
             mon_cleanup_job_template = get_template(MON_CLEANUP_JOB_TEMPLATE_FILENAME)
-            mon_cleanup_job_resource = mon_cleanup_job_template.safe_substitute({"CEPH_CONFIG_HELPER_IMAGE": CEPH_CONFIG_HELPER_IMAGE,
+            mon_cleanup_job_resource = mon_cleanup_job_template.safe_substitute({"CEPH_IMAGE": CEPH_IMAGE,
                                                                                  "TARGET_HOSTNAME": target_host,
                                                                                  "TARGET_MON_NAME": mon_name,
                                                                                  "HAS_MON_FLOAT": has_mon_float_str})
@@ -153,7 +150,7 @@ def recover():
 
         if recovery_type == "OSD_ONLY":
             mon_rollback_job_template = get_template(MON_ROLLBACK_JOB_TEMPLATE_FILENAME)
-            mon_rollback_job_resource = mon_rollback_job_template.safe_substitute({"CEPH_CONFIG_HELPER_IMAGE": CEPH_CONFIG_HELPER_IMAGE,
+            mon_rollback_job_resource = mon_rollback_job_template.safe_substitute({"CEPH_IMAGE": CEPH_IMAGE,
                                                                                    "TARGET_HOSTNAME": target_mon_hostname,
                                                                                    "TARGET_MON_NAME": target_mon_name,
                                                                                    "TARGET_RECOVERY_HOSTNAME": recovery_target_host})

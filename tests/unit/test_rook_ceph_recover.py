@@ -9,6 +9,7 @@ remaining.
 """
 import json
 import os
+import string
 import sys
 import unittest
 from unittest.mock import MagicMock, patch, mock_open
@@ -215,6 +216,65 @@ class TestDLIRemaining(unittest.TestCase):
         )
         self.assertTrue(r[1])
         os.environ.pop("PRESTAGE_REASON", None)
+
+
+class TestRRCCephImage(unittest.TestCase):
+    """Recovery jobs use the cluster Ceph image with host mounted kubectl."""
+    TEMPLATES_DIR = os.path.join(
+        os.path.dirname(__file__), "..", "..", "playbookconfig", "src",
+        "playbooks", "roles", "recover-rook-ceph-data", "files", "templates")
+
+    def test_image(self):
+        self.assertTrue(rrc.CEPH_IMAGE.endswith("quay.io/ceph/ceph:v18.2.8"))
+        self.assertFalse(hasattr(rrc, "STORAGE_UTILS_IMAGE"))
+
+    def _load(self, name):
+        import yaml
+        with open(os.path.join(self.TEMPLATES_DIR, name)) as f:
+            content = f.read()
+        return yaml.safe_load(string.Template(content).safe_substitute(
+            CEPH_IMAGE="ceph-img"))["spec"]["template"]["spec"]
+
+    def _containers(self, spec):
+        return spec.get("initContainers", []) + spec["containers"]
+
+    def _job_specs(self):
+        return {name: self._load(name)
+                for name in sorted(os.listdir(self.TEMPLATES_DIR))
+                if name.startswith("job-")}
+
+    def test_templates(self):
+        for name in sorted(os.listdir(self.TEMPLATES_DIR)):
+            with open(os.path.join(self.TEMPLATES_DIR, name)) as f:
+                content = f.read()
+            for word in ("ceph-config-helper", "CEPH_CONFIG_HELPER_IMAGE",
+                         "STORAGE_UTILS_IMAGE", "host-ceph-lib",
+                         "host-python-lib", "LD_LIBRARY_PATH", "PYTHONPATH"):
+                self.assertNotIn(word, content, name)
+            if name.startswith("job-"):
+                self.assertIn("mountPath: /usr/bin/kubectl", content, name)
+
+    def test_all_containers_use_ceph_image(self):
+        for name, spec in self._job_specs().items():
+            for cont in self._containers(spec):
+                self.assertEqual("ceph-img", cont["image"],
+                                 "%s %s" % (name, cont["name"]))
+
+    def test_no_host_ceph_tools(self):
+        for name, spec in self._job_specs().items():
+            for vol in spec["volumes"]:
+                path = vol.get("hostPath", {}).get("path", "")
+                self.assertFalse(path.startswith(
+                    ("/usr/bin/ceph", "/usr/bin/cephfs-", "/usr/lib",
+                     "/usr/local/bin/", "/etc/platform/")),
+                    "%s: %s" % (name, path))
+
+    def test_volumes_and_mounts_consistent(self):
+        for name, spec in self._job_specs().items():
+            volumes = {v["name"] for v in spec["volumes"]}
+            used = {m["name"] for c in self._containers(spec)
+                    for m in c.get("volumeMounts", [])}
+            self.assertEqual(used, volumes, name)
 
 
 if __name__ == "__main__":
