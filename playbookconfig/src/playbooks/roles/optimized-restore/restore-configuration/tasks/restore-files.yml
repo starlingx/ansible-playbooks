@@ -44,6 +44,13 @@
     {% endfor %}
     --transform='s|^etc/shadow\(-*\)$|etc/shadow\1.tmp|'
 
+# The extraction above brings back the other controllers' member pairs.
+- name: Remove the other controllers' etcd member pairs
+  include_role:
+    name: backup-restore/restore-etcd
+    tasks_from: remove-peer-member-certs.yml
+  when: backup_taken_from | default('controller-0') != 'controller-0'
+
 - name: Set lvm-csi backend flag path
   set_fact:
     archive_lvm_csi_backend_flag: "{{ lvm_csi_backend_flag | regex_replace('^\\/', '') }}"

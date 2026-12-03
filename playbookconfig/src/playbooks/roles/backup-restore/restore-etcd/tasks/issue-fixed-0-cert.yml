@@ -1,0 +1,91 @@
+---
+#
+# Copyright (c) 2026 Wind River Systems, Inc.
+#
+# SPDX-License-Identifier: Apache-2.0
+#
+# SUB-TASK DESCRIPTION:
+#   Issue the controller-0 etcd member pair when the restored /etc/etcd lacks
+#   it (a backup taken on controller-1), signed by the restored CA and with
+#   the parameters platform::etcd::membership uses. Must run before the
+#   bootstrap manifest starts etcd-fixed. The key, CSR and signing tasks
+#   follow common/create-etcd-certs; keep them in step.
+
+- name: Check whether the backup supplied the controller-0 etcd member pair
+  stat:
+    path: "/etc/etcd/{{ item }}"
+  loop:
+    - "etcd-fixed-0.crt"
+    - "etcd-fixed-0.key"
+  register: etcd_fixed0_pair_stat
+
+- block:
+  - name: Check the restored etcd CA
+    stat:
+      path: "/etc/etcd/{{ item }}"
+    loop:
+      - "ca.crt"
+      - "ca.key"
+    register: etcd_restored_ca_stat
+
+  - name: Fail if the restored etcd CA is missing
+    fail:
+      msg: >-
+        Cannot issue the controller-0 etcd member certificate during restore:
+        /etc/etcd/{{ item.item }} was not restored from the backup.
+    loop: "{{ etcd_restored_ca_stat.results }}"
+    loop_control:
+      label: "{{ item.item }}"
+    when: not item.stat.exists
+
+  - name: Fail if the cluster-host addresses are not known
+    fail:
+      msg: >-
+        Cannot issue the controller-0 etcd member certificate during restore:
+        controller_0_cluster_host or cluster_floating_address is undefined.
+    when: (controller_0_cluster_host | default('') | length == 0) or
+          (cluster_floating_address | default('') | length == 0)
+
+  - name: Generate private key for the controller-0 fixed etcd member
+    openssl_privatekey:
+      path: "/etc/etcd/etcd-fixed-0.key"
+      type: RSA
+      size: 4096
+      mode: '0600'
+      force: true
+
+  - name: Generate CSR for the controller-0 fixed etcd member
+    openssl_csr:
+      path: "/etc/etcd/etcd-fixed-0.csr"
+      privatekey_path: "/etc/etcd/etcd-fixed-0.key"
+      common_name: "fixed-0"
+      key_usage:
+        - digitalSignature
+        - keyEncipherment
+      extended_key_usage:
+        - serverAuth
+        - clientAuth
+      subject_alt_name: >-
+        {{ (['IP:' + controller_0_cluster_host]
+            + (['IP:' + cluster_floating_address]
+               if cluster_floating_address != controller_0_cluster_host else [])
+            + ['IP:127.0.0.1', 'IP:::1']) | unique }}
+      force: true
+
+  - name: Get date 1 year from now in ASN.1 TIME format (YYYYMMDDHHMMSSZ)
+    command: "date -u -d 'next year' +'%Y%m%d%H%M%SZ'"
+    register: etcd_fixed0_not_after
+    changed_when: false
+
+  - name: Sign the controller-0 fixed etcd member certificate with the restored CA
+    openssl_certificate:
+      path: "/etc/etcd/etcd-fixed-0.crt"
+      csr_path: "/etc/etcd/etcd-fixed-0.csr"
+      ownca_path: "/etc/etcd/ca.crt"
+      ownca_privatekey_path: "/etc/etcd/ca.key"
+      ownca_not_after: "{{ etcd_fixed0_not_after.stdout }}"
+      provider: ownca
+      force: true
+
+  become_user: root
+  when: etcd_fixed0_pair_stat.results | rejectattr('stat.exists') | list | length > 0

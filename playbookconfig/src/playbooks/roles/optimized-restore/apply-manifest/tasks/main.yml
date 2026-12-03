@@ -245,6 +245,30 @@
       | select('search', 'apiserver-etcd-client')
       | list | length == 0
 
+  # restore-configuration sets this later; the steps below need it now.
+  - name: Read the host the backup was taken on
+    shell: tar --use-compress-program=pigz -O -xf {{ platform_backup_fqpn | quote }} etc/hostname
+    register: bck_taken_from
+    changed_when: false
+
+  - name: Set the host the backup was taken on
+    set_fact:
+      backup_taken_from: "{{ bck_taken_from.stdout | trim }}"
+
+  # A backup taken on another controller has no fixed-0 member pair, and
+  # the manifest below starts etcd-fixed with it.
+  - name: Issue the controller-0 etcd member certificate if not restored
+    include_role:
+      name: backup-restore/restore-etcd
+      tasks_from: issue-fixed-0-cert.yml
+    vars:
+      cluster_floating_address: "{{ system_values[ch_floating_key] }}"
+      controller_0_cluster_host: >-
+        {{ system_values[ch_c0_key] | default(system_values[ch_floating_key], true) }}
+      ch_floating_key: "platform::network::cluster_host::params::controller_address"
+      ch_c0_key: "platform::network::cluster_host::params::controller0_address"
+    when: backup_taken_from | default('controller-0') != 'controller-0'
+
   # etcd-fixed is about to be started against an empty data directory. The
   # restored keyspace is loaded later by optimized-restore/restore-data, which
   # stops the service, replaces the database and restarts it. Any database left

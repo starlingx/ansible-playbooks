@@ -111,6 +111,20 @@
     become_user: root
     when: apiserver_etcd_certs_find_output.rc == 0
 
+  # A backup taken on controller-1 has no fixed-0 member pair, and the
+  # manifest below starts etcd-fixed with it, so issue it here.
+  - name: Issue the controller-0 etcd member certificate if not restored
+    include_role:
+      name: backup-restore/restore-etcd
+      tasks_from: issue-fixed-0-cert.yml
+    when: backup_taken_from | default('controller-0') != 'controller-0'
+
+  - name: Remove the other controllers' etcd member pairs
+    include_role:
+      name: backup-restore/restore-etcd
+      tasks_from: remove-peer-member-certs.yml
+    when: backup_taken_from | default('controller-0') != 'controller-0'
+
   - name: Look for ssh_config dir in the backup tarball
     shell: "tar -tf {{ restore_data_file }} | grep 'opt/platform/config/.*/ssh_config'"
     failed_when: false
