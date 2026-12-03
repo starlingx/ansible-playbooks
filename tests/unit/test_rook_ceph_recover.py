@@ -254,6 +254,17 @@ class TestRRCCephImage(unittest.TestCase):
             if name.startswith("job-"):
                 self.assertIn("mountPath: /usr/bin/kubectl", content, name)
 
+    def test_cephfs_journal_reset_is_confirmed(self):
+        # The Ceph Reef cephfs-journal-tool refuses the reset without
+        # the confirmation flag.
+        with open(os.path.join(self.TEMPLATES_DIR,
+                               "configmap.yaml.tpl")) as f:
+            resets = [line for line in f if "journal reset" in line]
+        self.assertTrue(resets)
+        for line in resets:
+            self.assertIn("journal reset --yes-i-really-really-mean-it",
+                          line)
+
     def test_all_containers_use_ceph_image(self):
         for name, spec in self._job_specs().items():
             for cont in self._containers(spec):

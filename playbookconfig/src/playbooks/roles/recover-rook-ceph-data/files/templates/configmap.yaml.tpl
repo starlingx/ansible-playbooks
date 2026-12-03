@@ -442,7 +442,7 @@ data:
 
         # Try to recover from some common errors
         exec_ceph_cmd cephfs-journal-tool --rank=${FS_NAME}:0 event recover_dentries summary
-        exec_ceph_cmd cephfs-journal-tool --rank=${FS_NAME}:0 journal reset
+        exec_ceph_cmd cephfs-journal-tool --rank=${FS_NAME}:0 journal reset --yes-i-really-really-mean-it
         exec_ceph_cmd cephfs-table-tool ${FS_NAME}:0 reset session
         exec_ceph_cmd cephfs-table-tool ${FS_NAME}:0 reset snap
         exec_ceph_cmd cephfs-table-tool ${FS_NAME}:0 reset inode
