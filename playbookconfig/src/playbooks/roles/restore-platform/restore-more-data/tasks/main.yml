@@ -235,17 +235,22 @@
     dest: /boot/grub2/grub.cfg
     remote_src: true
 
-- name: Check if /boot is present in the backup
-  command:
-    cmd: "tar --use-compress-program=pigz -tf '{{ platform_backup_fqpn }}' boot/"
+# kernel.env and boot.env are restored from the backup only when the
+# kernels it names are installed. A backup taken on a load with a
+# different kernel names kernel files that do not exist, so both files
+# are regenerated before unlock instead.
+- name: Check if the kernels in the backup kernel.env are installed
+  shell: >-
+    kernels=$(tar --use-compress-program=pigz -xOf '{{ platform_backup_fqpn }}' boot/1/kernel.env |
+    sed -n 's/^kernel\(_rollback\)\?=//p');
+    [ -n "$kernels" ] && for k in $kernels; do [ -f "/boot/1/$k" ] || exit 1; done
   failed_when: false
-  register: boot_backup_found
+  register: backup_kernel_found
 
 - name: Restore /boot from the backup
   command:
     cmd: "tar --use-compress-program=pigz -C / -xpf '{{ platform_backup_fqpn }}' boot/"
-  when:
-    - boot_backup_found.rc == 0
+  when: backup_kernel_found.rc == 0
 
 - name: Stop openldap service
   shell: "export SYSTEMCTL_SKIP_REDIRECT=1; /etc/init.d/openldap stop"
@@ -935,6 +940,13 @@
             LC_ALL: "en_US.UTF-8"
 
       when: not upgrade_in_progress
+
+  # kernel.env and boot.env are regenerated when the kernels named in the
+  # backup are not installed, so they were not restored from the backup.
+  - name: Regenerate kernel.env and boot.env before unlock
+    include_role:
+      name: common/regenerate-grub-env
+    when: backup_kernel_found.rc != 0
 
   - name: Set restore in progress for sysinv
     shell: "source /etc/platform/openrc; system restore-start"

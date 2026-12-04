@@ -1,0 +1,17 @@
+---
+#
+# Copyright (c) 2026 Wind River Systems, Inc.
+#
+# SPDX-License-Identifier: Apache-2.0
+#
+# ROLE DESCRIPTION:
+#   Regenerate the puppet host and system hieradata from the sysinv
+#   database, so that a following puppet runtime apply uses the
+#   current configuration.
+#
+
+- name: Update host config data
+  command: /usr/bin/sysinv-puppet create-host-config
+
+- name: Update system config data
+  command: /usr/bin/sysinv-puppet create-system-config

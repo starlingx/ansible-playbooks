@@ -1,0 +1,48 @@
+---
+#
+# Copyright (c) 2026 Wind River Systems, Inc.
+#
+# SPDX-License-Identifier: Apache-2.0
+#
+# ROLE DESCRIPTION:
+#   Regenerate /boot/1/kernel.env and /boot/efi/EFI/BOOT/boot.env on the
+#   restored host before it is unlocked.
+#
+#   These files are not restored from the backup. kernel.env names the
+#   kernel files of the load that was running when the backup was taken,
+#   which may no longer exist on the installed load, and the boot.env
+#   kernel parameters are derived from the sysinv configuration.
+#   Both are rebuilt here from the installed kernels and the restored
+#   configuration, so the unlock reboot uses the correct kernel and
+#   kernel parameters. The puppet hieradata must already reflect the
+#   restored database.
+#
+#   platform::grub selects the kernel image and sets the security,
+#   system_mode, panic and cgroup kernel parameters.
+#   platform::compute::grub::runtime sets the CPU and hugepage kernel
+#   parameters. It applies to every controller: the controller post
+#   configuration runs platform::compute::grub::audit, which reboots the
+#   host if these parameters do not match.
+#   Neither class reboots the host.
+
+- name: Create the list of grub classes to apply
+  copy:
+    dest: /tmp/grub_env_runtime.yml
+    content: |
+      classes:
+      - platform::grub
+      - platform::compute::grub::runtime
+
+- name: Regenerate kernel.env and boot.env
+  command: >
+    /usr/local/bin/puppet-manifest-apply.sh
+    {{ puppet_permdir }}/hieradata/
+    controller-0
+    controller runtime /tmp/grub_env_runtime.yml
+  environment:
+    LC_ALL: "en_US.UTF-8"
+
+- name: Remove the list of grub classes
+  file:
+    path: /tmp/grub_env_runtime.yml
+    state: absent

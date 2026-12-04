@@ -141,6 +141,20 @@
   delay: "{{ system_online_retry_delay }}"
   until: check_online.stdout == "online"
 
+# kernel.env and boot.env are regenerated when the kernels named in the
+# backup are not installed, so they were not restored from the backup.
+- name: Regenerate kernel.env and boot.env before unlock
+  block:
+    - name: Refresh the hieradata from the restored database
+      include_role:
+        name: common/refresh-hieradata
+
+    - name: Regenerate kernel.env and boot.env
+      include_role:
+        name: common/regenerate-grub-env
+
+  when: boot_backup_found.rc != 0
+
 - name: Configure lowlatency kernel
   shell: >-
     source /etc/platform/openrc;
