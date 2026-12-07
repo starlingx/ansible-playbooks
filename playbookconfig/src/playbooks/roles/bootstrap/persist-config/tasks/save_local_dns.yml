@@ -1,0 +1,27 @@
+---
+#
+# Copyright (c) 2026 Wind River Systems, Inc.
+#
+# SPDX-License-Identifier: Apache-2.0
+#
+# SUB-TASK DESCRIPTION:
+#   persist /etc/hosts to the shared filesystem (config_permdir) after it is available.
+#
+
+- name: Save hosts file to permanent location
+  copy:
+    src: /etc/hosts
+    dest: "{{ config_permdir }}"
+    remote_src: yes
+  when: mode == 'bootstrap'
+
+- name: Restore hosts in config permdir
+  command: >-
+    tar -C {{ config_permdir }} -xpf {{ restore_data_file }} --transform='s,.*/,,'
+    {{ archive_config_permdir }}/hosts
+  when: mode == 'restore'
+
+- name: Set dnsmasq.leases flag for unlock
+  file:
+    path: "{{ config_permdir }}/dnsmasq.leases"
+    state: touch

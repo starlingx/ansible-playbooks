@@ -1,6 +1,6 @@
 ---
 #
-# Copyright (c) 2019-2024 Wind River Systems, Inc.
+# Copyright (c) 2019-2024,2026 Wind River Systems, Inc.
 #
 # SPDX-License-Identifier: Apache-2.0
 #
@@ -76,22 +76,11 @@
             insertbefore: EOF
         when: distributed_cloud_role == 'subcloud'
 
-      - name: Save hosts file to permanent location
-        copy:
-          src: /etc/hosts
-          dest: "{{ config_permdir }}"
-          remote_src: yes
-
       when: mode == 'bootstrap'
 
     - block:
       - name: Restore /etc/hosts file
         command: tar -C /etc --overwrite -xpf {{ restore_data_file }} --transform='s,.*/,,' etc/hosts
-
-      - name: Restore hosts in config permdir
-        command: >-
-          tar -C {{ config_permdir }} -xpf {{ restore_data_file }} --transform='s,.*/,,'
-          {{ archive_config_permdir }}/hosts
 
       - name: Temporary add central OAM as registry.central in /etc/hosts for subcloud restore
         lineinfile:
@@ -110,6 +99,7 @@
         dest: /etc/hosts
         src: etc_hosts.backup_file
         remote_src: true
+      when: etc_hosts is defined and etc_hosts.backup_file is defined
 
     - name: Force a failure of playbook on /etc/hosts update failure
       command: /bin/false

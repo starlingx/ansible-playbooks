@@ -1,0 +1,99 @@
+---
+#
+# Copyright (c) 2026 Wind River Systems, Inc.
+#
+# SPDX-License-Identifier: Apache-2.0
+#
+# Ensure cleanup_cluster_services.yml is run before this so that nothing is
+# using previous addresses during replay scenarios. No specific networking
+# cleanup is required. These addresses are temporary and will not survive the
+# unlock.
+#
+# Simplified Loopback Interface Management: addresses are added directly with
+# 'ip addr add' rather than through the sysinv API ('system host-if-add' /
+# 'system interface-network-assign'), which is not available this early in
+# bootstrap (the sysinv lo interface registration is in
+# persist-config/tasks/main.yml). This includes the management addresses,
+# which previously were added by persist-config (update_sysinv_database.yml)
+# ahead of this role.
+
+- block:
+  - name: Add IPs
+    set_fact:
+      add_items:
+        - ip addr add {{ pxe_virtual }} dev lo scope host
+        - ip addr add {{ cluster_floating_virtual }} dev lo scope host
+        - ip addr add {{ mgmt_virtual }} brd {{ management_broadcast }} dev lo scope host label lo:1
+
+  - name: Add management floating IP for loopback interface if distinct from controller-0 address
+    set_fact:
+      add_items: "{{ add_items + [item] }}"
+    loop:
+      - ip addr add {{ mgmt_floating_virtual }} dev lo scope host
+    when: mgmt_floating_virtual != mgmt_virtual
+
+  - name: Add cluster virtual IP for loopback interface if not simplex
+    set_fact:
+      add_items: "{{ add_items + [item] }}"
+    loop:
+      - ip addr add {{ cluster_virtual }}  brd {{ cluster_broadcast }} dev lo scope host label lo:5
+    when: system_mode != 'simplex'
+
+  - name: Add admin IP for loopback interface if configured
+    set_fact:
+      add_items: "{{ add_items + [item] }}"
+    loop:
+      - ip addr add {{ admin_virtual }} dev lo scope host
+    when: admin_virtual is defined
+
+  # add secondary addresses for loopback interface
+  - block:
+    - name: Add secondary cluster on the loopback interface
+      set_fact:
+        add_items: "{{ add_items + [item] }}"
+      loop:
+        - "ip addr add {{ cluster_virtual_secondary }}  brd {{ cluster_broadcast_secondary }} dev lo scope host label lo:5"
+      when: system_mode != 'simplex' and cluster_virtual_secondary is defined and cluster_broadcast_secondary is defined
+
+    - name: Add secondary cluster floating on the loopback interface
+      set_fact:
+        add_items: "{{ add_items + [item] }}"
+      loop:
+        - "ip addr add {{ cluster_floating_virtual_secondary }} dev lo scope host"
+      when: cluster_floating_virtual_secondary is defined
+
+    - name: Add secondary management virtual IP on the loopback interface
+      set_fact:
+        add_items: "{{ add_items + [item] }}"
+      loop:
+        - "ip addr add {{ mgmt_virtual_secondary }} brd {{ management_broadcast_secondary }} dev lo scope host label lo:1"
+      when: mgmt_virtual_secondary is defined and management_broadcast_secondary is defined
+
+    - name: Add secondary management floating IP on the loopback interface
+      set_fact:
+        add_items: "{{ add_items + [item] }}"
+      loop:
+        - "ip addr add {{ mgmt_floating_virtual_secondary }} dev lo scope host"
+      when: mgmt_floating_virtual_secondary is defined and
+            mgmt_floating_virtual_secondary != mgmt_virtual_secondary
+
+    - name: Add admin secondary IP for loopback interface if configured
+      set_fact:
+        add_items: "{{ add_items + [item] }}"
+      loop:
+        - "ip addr add {{ admin_virtual_secondary }} dev lo scope host"
+      when: admin_virtual_secondary is defined
+
+  - name: Add loopback interface address
+    command: "{{ item }}"
+    register: add_addresses
+    failed_when: false
+    loop: "{{ add_items }}"
+
+  - name: Fail if adding interface addresses failed for reason other than it has been done before
+    fail:
+      msg: "{{ item.item }} failed for reason: {{ item.stderr }}."
+    when: item.rc != 0 and not incomplete_bootstrap and "already assigned" not in item.stderr
+    loop: "{{ add_addresses.results }}"
+
+  when: (not replayed) or (not initial_db_populated) or (reconfigure_endpoints)

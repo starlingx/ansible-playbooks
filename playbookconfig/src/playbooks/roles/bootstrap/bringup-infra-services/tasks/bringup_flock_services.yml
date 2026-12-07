@@ -1,6 +1,6 @@
 ---
 #
-# Copyright (c) 2019-2022 Wind River Systems, Inc.
+# Copyright (c) 2019-2022,2026 Wind River Systems, Inc.
 #
 # SPDX-License-Identifier: Apache-2.0
 #
@@ -54,6 +54,12 @@
     systemd:
       name: fm-api
       enabled: yes
+
+  - name: Update resolv.conf file for unlock
+    lineinfile:
+      path: /etc/resolv.conf
+      line: "nameserver {{ controller_floating_address }}"
+      insertbefore: BOF
 
   - name: Bring up Maintenance Agent
     command: /usr/lib/ocf/resource.d/platform/mtcAgent start
