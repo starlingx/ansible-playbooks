@@ -25,7 +25,7 @@
   - name: Set location of dc-adminep-root-ca.crt certificate on subcloud
     set_fact:
       dc_adminep_root_ca_location: >-
-        /opt/platform/config/{{ sw_version_result.stdout }}/dc-adminep-root-ca.crt
+        /opt/platform/config/{{ sw_version_result }}/dc-adminep-root-ca.crt
 
   - name: Verify if dc-adminep-root-ca.crt certificate is expired on subcloud
     command: openssl x509 -in {{ dc_adminep_root_ca_location }} -checkend 0

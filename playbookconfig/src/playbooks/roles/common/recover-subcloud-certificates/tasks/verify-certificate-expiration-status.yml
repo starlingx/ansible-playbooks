@@ -1,6 +1,6 @@
 ---
 #
-# Copyright (c) 2023 Wind River Systems, Inc.
+# Copyright (c) 2023, 2026 Wind River Systems, Inc.
 #
 # SPDX-License-Identifier: Apache-2.0
 #
@@ -88,6 +88,6 @@
     when:
       - hostname_result.stdout == 'controller-1' or
         ( hostname_result.stdout == 'controller-0' and c1_ping.rc == 0 )
-      - system_mode_result.stdout == 'duplex'
+      - system_mode_result == 'duplex'
 
   when: certificate_recovery_necessary
