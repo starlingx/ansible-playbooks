@@ -1,6 +1,6 @@
 ---
 #
-# Copyright (c) 2023 Wind River Systems, Inc.
+# Copyright (c) 2023, 2026 Wind River Systems, Inc.
 #
 # SPDX-License-Identifier: Apache-2.0
 #
@@ -49,7 +49,7 @@
 
   - name: Copy certificates to config directory
     shell: |
-      CONFIG_DIR=/opt/platform/config/{{ sw_version_result.stdout }}
+      CONFIG_DIR=/opt/platform/config/{{ sw_version_result }}
       cp /etc/kubernetes/pki/*ca.{crt,key} $CONFIG_DIR/kubernetes/pki/
       cp /etc/etcd/*.{crt,key} $CONFIG_DIR/etcd/
     become: yes

@@ -1,6 +1,6 @@
 ---
 #
-# Copyright (c) 2023-2025 Wind River Systems, Inc.
+# Copyright (c) 2023-2026 Wind River Systems, Inc.
 #
 # SPDX-License-Identifier: Apache-2.0
 #
@@ -234,7 +234,7 @@
 
         when: need_to_host_lock_unlock_c0
     when:
-      - system_mode_result.stdout == 'duplex'
+      - system_mode_result == 'duplex'
       - is_active_controller
       # when running from enrollment playbook, only 1 node is provisioned
       - mode is not defined or mode != "enroll"
