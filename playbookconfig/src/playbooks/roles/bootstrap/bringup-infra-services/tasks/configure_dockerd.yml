@@ -1,6 +1,6 @@
 ---
 #
-# Copyright (c) 2022,2025 Wind River Systems, Inc.
+# Copyright (c) 2022,2025-2026 Wind River Systems, Inc.
 #
 # SPDX-License-Identifier: Apache-2.0
 #
@@ -33,3 +33,30 @@
         state: restarted
   when: (insecure_registries is defined and
         insecure_registries | length > 0)
+
+# ssl_ca_cert is installed system-wide in persist-config, after the images
+# are pulled. Trust it for each configured registry now so docker can pull
+# from a registry signed by a private CA. Docker reads certs.d on every
+# pull, so no restart is needed.
+- name: Trust ssl_ca_cert for the configured registries
+  block:
+    - name: Create the docker certificate directory of each registry
+      file:
+        path: "{{ docker_cert_dir }}/{{ item }}"
+        state: directory
+        mode: 0700
+      loop: "{{ ssl_ca_registry_hosts }}"
+
+    - name: Copy ssl_ca_cert to the docker certificate directory of each registry
+      copy:
+        src: "{{ ssl_ca_cert }}"
+        dest: "{{ docker_cert_dir }}/{{ item }}/ssl_ca_cert.crt"
+        remote_src: yes
+        mode: 0644
+      loop: "{{ ssl_ca_registry_hosts }}"
+  vars:
+    ssl_ca_registry_hosts: >-
+      {{ [docker_registry, gcr_registry, k8s_registry, quay_registry,
+          elastic_registry, ghcr_registry, registryk8s_registry, icr_registry]
+         | map(attribute='url') | map('regex_replace', '/.*', '') | unique | list }}
+  when: ssl_ca_cert is defined and ssl_ca_cert | length > 0
