@@ -61,7 +61,7 @@
 # comma separated dual-stack read from sysinv
 - name: Set networking facts (Bullseye)
   set_fact:
-    kubelet_cni_bin_dir: "/var/opt/cni/bin"
+    kubelet_cni_bin_dir: "/opt/cni/bin"
     kubelet_vol_plugin_dir: "/var/opt/libexec/kubernetes/kubelet-plugins/volume/exec/"
     cluster_network_ipv4: "{{ cluster_pod_subnet.split(',')[0] | ipv4
                             if cluster_pod_subnet.split(',')[0] | ipv4
@@ -77,7 +77,7 @@
 
 - name: Set networking facts (Trixie)
   set_fact:
-    kubelet_cni_bin_dir: "/var/opt/cni/bin"
+    kubelet_cni_bin_dir: "/opt/cni/bin"
     kubelet_vol_plugin_dir: "/var/opt/libexec/kubernetes/kubelet-plugins/volume/exec/"
     cluster_network_ipv4: "{{ cluster_pod_subnet.split(',')[0] | ansible.utils.ipv4
                             if cluster_pod_subnet.split(',')[0] | ansible.utils.ipv4

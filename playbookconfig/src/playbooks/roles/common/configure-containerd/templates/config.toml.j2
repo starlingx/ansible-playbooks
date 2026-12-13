@@ -75,7 +75,9 @@ oom_score = 0
     [plugins."io.containerd.grpc.v1.cri".cni]
       # conf_dir is the directory in which the admin places a CNI conf.
       conf_dir = "/etc/cni/net.d"
-      bin_dir = "{{ kubelet_cni_bin_dir }}"
+      # Search packaged CNI plugins (updated by ostree) first, then the
+      # runtime-installed plugins, then the legacy directory.
+      bin_dirs = ["{{ cni_packaged_bin_dir | default('/usr/lib/cni') }}", "{{ kubelet_cni_bin_dir }}", "{{ cni_legacy_bin_dir | default('/var/opt/cni/bin') }}"]
       max_conf_num = 1
       conf_template = ""
     [plugins."io.containerd.grpc.v1.cri".registry]

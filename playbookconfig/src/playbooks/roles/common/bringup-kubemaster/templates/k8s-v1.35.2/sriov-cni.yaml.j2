@@ -70,4 +70,5 @@ spec:
         - name: cnibin
           hostPath:
             path: {{ kubelet_cni_bin_dir }}
+            type: DirectoryOrCreate
 

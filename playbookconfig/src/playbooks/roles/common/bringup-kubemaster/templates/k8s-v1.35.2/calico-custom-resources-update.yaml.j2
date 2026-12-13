@@ -25,7 +25,7 @@ spec:
     type: Calico
     ipam:
       type: Calico
-    binDir: {{ kubelet_cni_bin_dir | default('/var/opt/cni/bin') }}
+    binDir: {{ kubelet_cni_bin_dir | default('/opt/cni/bin') }}
     confDir: /etc/cni/net.d
   typhaDeployment:
     spec:
