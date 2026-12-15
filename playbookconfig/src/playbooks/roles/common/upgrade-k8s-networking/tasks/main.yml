@@ -210,8 +210,23 @@
         k8s-{{ kubernetes_long_version }}/calico-custom-resources-update.yaml.j2"
       dest: /etc/kubernetes/update_calico-custom-resources.yaml
 
+  - name: Check for an existing Calico Installation
+    command: >-
+      kubectl --kubeconfig=/etc/kubernetes/admin.conf get
+      installations.operator.tigera.io/default --ignore-not-found -o name
+    register: calico_installation
+    changed_when: false
+
+  # A client-side apply prunes the bootstrap fields (flexVolumePath, ipPools,
+  # ...) that the update manifest does not carry; a merge patch keeps them.
+  # Fields dropped from the update manifest are kept; set them to null to
+  # remove them.
   - name: Update Calico custom resources
-    command: "kubectl --kubeconfig=/etc/kubernetes/admin.conf apply -f /etc/kubernetes/update_calico-custom-resources.yaml"
+    command: >-
+      kubectl --kubeconfig=/etc/kubernetes/admin.conf
+      {{ 'patch installations.operator.tigera.io/default --type merge --patch-file'
+         if calico_installation.stdout | length > 0 else 'apply -f' }}
+      /etc/kubernetes/update_calico-custom-resources.yaml
     retries: 5
     delay: 3
     register: result
