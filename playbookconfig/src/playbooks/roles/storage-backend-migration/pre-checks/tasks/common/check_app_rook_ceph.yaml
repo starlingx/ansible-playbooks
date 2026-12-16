@@ -4,16 +4,16 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 
-- name: Check if platform-integ-apps is applied
+- name: Check if rook-ceph is applied
   include_tasks: "{{ role_path_common }}/tasks/check_app_status.yaml"
   vars:
-    app_name_to_check: "platform-integ-apps"
+    app_name_to_check: "rook-ceph"
     failed_when: false
 
-- name: Fail if platform-integ-apps not applied
+- name: Fail if rook-ceph not applied
   fail:
     msg: |
-      platform-integ-apps must be applied to proceed.
+      rook-ceph must be applied to proceed.
   when: >
     app_status_check is not defined or
     app_status_check.rc != 0 or

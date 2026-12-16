@@ -93,8 +93,9 @@
       - failure_storage_backend is defined
     fail_msg: >-
       No storage_backend could be resolved during failure handling on
-      {{ inventory_hostname }} (the sysinv query returned no 'ceph'/'ceph-store'
-      backend). The DB status update and error alarm cannot be set.
+      {{ inventory_hostname }} (the sysinv query returned no
+      'ceph-rook'/'ceph-rook-store' backend).
+      The DB status update and error alarm cannot be set.
   run_once: true
   when:
     - inventory_hostname == 'localhost'

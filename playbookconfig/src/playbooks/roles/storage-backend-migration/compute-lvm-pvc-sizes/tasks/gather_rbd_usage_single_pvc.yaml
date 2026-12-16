@@ -4,17 +4,34 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 
-- name: Get RBD image name
+- name: Get RBD image name and pool
   shell: |
     PV=$(kubectl get pvc {{ pvc.name }} -n {{ pvc.namespace }} -o jsonpath='{.spec.volumeName}')
-    kubectl get pv "$PV" -o jsonpath='{.spec.csi.volumeAttributes.imageName}'
+    kubectl get pv "$PV" -o jsonpath='{.spec.csi.volumeAttributes.imageName}{"\n"}{.spec.csi.volumeAttributes.pool}'
   environment:
     KUBECONFIG: "{{ kubeconfig }}"
   register: image_result
   changed_when: false
 
+- name: Ensure the RBD image name and pool were read from the PV
+  assert:
+    that:
+      - image_result.stdout_lines | length == 2
+      - image_result.stdout_lines[0] | trim | length > 0
+      - image_result.stdout_lines[1] | trim | length > 0
+    fail_msg: >-
+      The PV of PVC {{ pvc.namespace }}/{{ pvc.name }} has no RBD image name or no RBD pool
+      in its volume attributes. Cannot continue the migration.
+
 - name: Get RBD disk usage
-  shell: rbd diff --pool kube-rbd --image {{ image_result.stdout }} | awk '$3 == "data" { SUM += $2 } END { print SUM+0 }'
+  vars:
+    rbd_image: "{{ image_result.stdout_lines[0] }}"
+    rbd_pool: "{{ image_result.stdout_lines[1] }}"
+  shell: |
+    set -o pipefail
+    rbd diff --pool {{ rbd_pool }} --image {{ rbd_image }} | awk '$3 == "data" { SUM += $2 } END { print SUM+0 }'
+  args:
+    executable: /bin/bash
   register: rbd_image_size_in_bytes_output
   changed_when: false
 

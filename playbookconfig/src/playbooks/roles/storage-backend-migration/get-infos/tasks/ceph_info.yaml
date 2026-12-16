@@ -37,16 +37,14 @@
 
 - name: Set ceph fsid if undefined
   block:
-    - name: Get ceph fsid from database
-      become: true
-      become_user: postgres
-      command: psql -d sysinv -t -A -F '|' -c "SELECT cluster_uuid from clusters"
+    - name: Get ceph fsid from the live cluster
+      command: timeout {{ timeout_ceph_cmd }} ceph fsid
       register: ceph_fsid_output
       changed_when: false
 
     - name: Set ceph fsid as fact
       set_fact:
-        ceph_fsid: "{{ ceph_fsid_output.stdout }}"
+        ceph_fsid: "{{ ceph_fsid_output.stdout | trim }}"
         cacheable: true
   when: ceph_fsid is undefined
 

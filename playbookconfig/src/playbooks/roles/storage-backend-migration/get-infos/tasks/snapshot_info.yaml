@@ -15,7 +15,7 @@
     - name: Get VolumeSnapshotContent for RBD
       shell: >
         kubectl get volumesnapshotcontents
-        -o jsonpath='{range .items[?(@.spec.driver=="rbd.csi.ceph.com")]}{.metadata.name}{"\n"}{end}'
+        -o jsonpath='{range .items[?(@.spec.driver=="rook-ceph.rbd.csi.ceph.com")]}{.metadata.name}{"\n"}{end}'
       register: rbd_vsc_output
       environment:
         KUBECONFIG: "{{ kubeconfig }}"
@@ -70,7 +70,7 @@
     - name: Get VolumeSnapshotContent for CephFs
       shell: >
         kubectl get volumesnapshotcontents
-        -o jsonpath='{range .items[?(@.spec.driver=="cephfs.csi.ceph.com")]}{.metadata.name}{"\n"}{end}'
+        -o jsonpath='{range .items[?(@.spec.driver=="rook-ceph.cephfs.csi.ceph.com")]}{.metadata.name}{"\n"}{end}'
       register: cephfs_vsc_output
       environment:
         KUBECONFIG: "{{ kubeconfig }}"

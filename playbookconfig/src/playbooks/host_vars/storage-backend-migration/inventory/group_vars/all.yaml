@@ -31,12 +31,12 @@ rook_specific_images:
   stx_ceph_manager: registry.local:9001/docker.io/starlingx/stx-ceph-manager:stx.12.0-v18.2.2-0
 
 lvm_specific_images:
-  topolvm: registry.local:9001/ghcr.io/topolvm/topolvm-with-sidecar:0.40.1
-  csi_node_driver_registrar: registry.local:9001/registry.k8s.io/sig-storage/csi-node-driver-registrar:v2.15.0
-  csi_provisioner: registry.local:9001/registry.k8s.io/sig-storage/csi-provisioner:v5.3.0
-  csi_resizer: registry.local:9001/registry.k8s.io/sig-storage/csi-resizer:v2.0.0
-  csi_snapshotter: registry.local:9001/registry.k8s.io/sig-storage/csi-snapshotter:v8.4.0
-  livenessprobe: registry.local:9001/registry.k8s.io/sig-storage/livenessprobe:v2.17.0
+  topolvm: registry.local:9001/ghcr.io/topolvm/topolvm-with-sidecar:0.42.0
+  lvm_csi_node_driver_registrar: registry.local:9001/registry.k8s.io/sig-storage/csi-node-driver-registrar:v2.18.0
+  lvm_csi_provisioner: registry.local:9001/registry.k8s.io/sig-storage/csi-provisioner:v6.2.1
+  lvm_csi_resizer: registry.local:9001/registry.k8s.io/sig-storage/csi-resizer:v2.2.1
+  lvm_csi_snapshotter: registry.local:9001/registry.k8s.io/sig-storage/csi-snapshotter:v8.6.0
+  livenessprobe: registry.local:9001/registry.k8s.io/sig-storage/livenessprobe:v2.20.0
 
 # Combined images for all migration targets
 images: "{{ common_images | combine(rook_specific_images) | combine(lvm_specific_images) }}"

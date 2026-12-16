@@ -30,7 +30,7 @@
       'id', id,
       'uuid', uuid
     )
-    FROM storage_backend WHERE backend='ceph' AND name='ceph-store'
+    FROM storage_backend WHERE backend='ceph-rook' AND name='ceph-rook-store'
     "
   register: storage_backend_result
   changed_when: false
@@ -42,7 +42,8 @@
   assert:
     that: storage_backend_result.stdout | trim | length > 0
     fail_msg: >-
-      No 'ceph' storage_backend named 'ceph-store' was found in the inventory.
+      No 'ceph-rook' storage_backend named 'ceph-rook-store' was found in the
+      inventory.
       Cannot continue the migration.
   when:
     - current_storage_backend is undefined

@@ -10,17 +10,6 @@ valid_migration_types:
   - redeploy
   - direct_copy
 
-ceph_allowed_pools:
- - .mgr
- - kube-rbd
- - kube-cephfs-data
- - kube-cephfs-metadata
- - images
- - cinder.backups
- - cinder-volumes
- - ephemeral
- - kube-rbdkube-system
-
 valid_migration_targets:
   - rook_ceph
   - lvm
