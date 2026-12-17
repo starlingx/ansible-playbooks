@@ -1434,9 +1434,14 @@ stores_lookup_suffix=simple_crypto
 # openstack::barbican writes the same two values on every controller
 # after bootstrap; this keeps the first controller consistent before
 # puppet runs.
-{% if barbican_var_dict.get('openstack::barbican::params::simple_crypto_kek') %}
-kek = {{ barbican_var_dict['openstack::barbican::params::simple_crypto_kek'] }}
-{% endif %}
+#
+# Use only "option = value" lines in this file, with no Jinja statements
+# such as if blocks. On a platform upgrade the software agent's
+# OpenstackConfHook uses this template as plain text: it replaces option
+# lines with the values of the running system and copies every other
+# line unchanged, so a Jinja statement would end up in barbican.conf and
+# barbican-api could not parse it.
+kek = {{ barbican_var_dict.get('openstack::barbican::params::simple_crypto_kek', 'dGhpcnR5X3R3b19ieXRlX2tleWJsYWhibGFoYmxhaGg=') }}
 kek = dGhpcnR5X3R3b19ieXRlX2tleWJsYWhibGFoYmxhaGg=
 
 # User friendly plugin name (string value)
