@@ -336,7 +336,8 @@ def download_and_push_an_image_for_prestage(img_tuple):
             client.push(local_img, auth_config=local_auth)
             print("Image push succeeded: %s" % local_img)
 
-            if os.environ.get('PRESTAGE_REASON', None) == "for_sw_deploy":
+            if os.environ.get('PRESTAGE_REASON', None) in ("for_sw_deploy",
+                                                           "for_sw_deploy_mp"):
                 auth_str = '{0}:{1}'.format(local_auth['username'], local_auth['password'])
                 subprocess.check_call(["crictl", "pull", "--creds", auth_str, local_img])
                 print("Image %s download succeeded by containerd." % target_img)
