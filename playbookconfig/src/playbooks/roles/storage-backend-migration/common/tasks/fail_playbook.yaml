@@ -124,13 +124,6 @@
   delegate_to: "{{ fail_delegate_host }}"
   when: failure_storage_backend is defined
 
-- name: Remove in-progress migration flag
-  file:
-    path: /run/.storage_backend_migration_in_progress
-    state: absent
-  run_once: true
-  delegate_to: "{{ fail_delegate_host }}"
-
 - name: Propagate the failure
   fail:
     msg: Migration failed.

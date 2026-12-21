@@ -62,11 +62,6 @@
         - "in_progress"
         - "error"
 
-    - name: Remove in-progress migration flag
-      file:
-        path: /run/.storage_backend_migration_in_progress
-        state: absent
-
     - name: New DM file reminder
       debug:
         msg: "A new DM file was generated after the migration and it is saved in {{hostvars[system.active_controller].final_dm_full_file_path }}"

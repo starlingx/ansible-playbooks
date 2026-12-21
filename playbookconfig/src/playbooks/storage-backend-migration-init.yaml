@@ -17,28 +17,38 @@
   gather_facts: false
 
   tasks:
+    - name: Find other running storage backend migrations
+      command: >-
+        pgrep --ignore-ancestors --full --list-full '{{ migration_process_regex }}'
+      vars:
+        migration_process_regex: >-
+          ^([^ ]*/python[0-9.]* )?[^ ]*ansible-playbook( .*)?
+          [^ ]*storage-backend-migration-[a-z-]+[.]ya?ml
+      register: other_migration_pids
+      changed_when: false
+      # pgrep rc 1 means no match
+      failed_when: other_migration_pids.rc > 1
+      check_mode: false
+      when: execute_init | default(true) | bool
+
+    - name: Fail if there is a migration in progress
+      vars:
+        other_pids: >-
+          {{ other_migration_pids.stdout_lines
+             | reject('search', 'storage-backend-migration-subcloud[.]ya?ml( |$)')
+             | map('split', ' ') | map('first') | list }}
+      fail:
+        msg: >-
+          Migration is already in progress (process IDs of the other run:
+          {{ other_pids | join(', ') }}).
+          Please wait until it completes.
+      when:
+        - execute_init | default(true) | bool
+        - other_pids | length > 0
+
     - name: Init system with rescue
       when: execute_init | default(true) | bool
       block:
-        - name: Check for flag .storage_backend_migration_in_progress
-          stat:
-            path: /run/.storage_backend_migration_in_progress
-          register: migration_in_progress_flag
-
-        - name: Fail if there is a migration in progress
-          fail:
-            msg: >-
-              Migration is already in progress.
-              Please wait until it completes.
-          when: migration_in_progress_flag.stat.exists
-
-        - name: Create in-progress migration flag
-          file:
-            path: /run/.storage_backend_migration_in_progress
-            state: touch
-            modification_time: preserve
-            access_time: preserve
-
         - name: Run init-system role
           import_role:
             name: init-system
