@@ -12,7 +12,7 @@
 
 - name: Create path for openbao snapshot tar file
   set_fact:
-    openbao_snapshot_tar: "{{ openbao_backup_dir }}/{{ snapshot_name }}"
+    openbao_snapshot_tar: "{{ openbao_backup_dir }}/{{ hostbao_snapshot_name }}"
 
 - name: Create platform snapshot
   block:
