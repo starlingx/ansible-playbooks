@@ -13,8 +13,8 @@
 - name: Check Ceph cluster health
   include_tasks: "check_ceph_cluster_health.yaml"
 
-- name: Check platform-integ-apps is applied
-  include_tasks: "check_platform_integ_apps.yaml"
+- name: Check rook-ceph is applied
+  include_tasks: "check_app_rook_ceph.yaml"
 
 - name: Check deployment-manager is applied
   include_tasks: "check_dm_app.yaml"
@@ -53,12 +53,6 @@
 - name: Check if there is sufficient space in /var
   include_tasks: "check_var_space.yaml"
 
-- name: Check if there is not allowed pools
-  include_tasks: check_allowed_pools.yaml
-
-- name: Check if all pools have required values
-  include_tasks: check_pools_values.yaml
-
 - name: Check if there is a upgrade in progress
   include_tasks: "check_upgrade_in_progress.yaml"
 
@@ -69,8 +63,11 @@
   include_tasks: "check_no_pvcs_found.yaml"
   when: migration_type != "redeploy"
 
-- name: Check if helm user_overrides are set for rook-ceph or topolvm-system
+- name: Check if helm user_overrides are set for topolvm-system
   include_tasks: "check_helm_user_overrides.yaml"
+
+- name: Check Rook-Ceph object data is not in use
+  include_tasks: "check_object_storage.yaml"
 
 - name: Check if any pods are using Ceph PVCs
   include_tasks: "check_ceph_pvcs.yaml"

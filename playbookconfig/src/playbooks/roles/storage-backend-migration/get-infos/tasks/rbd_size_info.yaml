@@ -9,7 +9,7 @@
     - name: Get information about RBD volumes
       shell: |-
         kubectl get pv -o jsonpath='
-          {range .items[?(@.metadata.annotations.pv\.kubernetes\.io/provisioned-by=="rbd.csi.ceph.com")]}
+          {range .items[?(@.metadata.annotations.pv\.kubernetes\.io/provisioned-by=="rook-ceph.rbd.csi.ceph.com")]}
           - namespace{":"} {.spec.claimRef.namespace}
             pvc{":"} {.spec.claimRef.name}
             pv{":"} {.metadata.name}

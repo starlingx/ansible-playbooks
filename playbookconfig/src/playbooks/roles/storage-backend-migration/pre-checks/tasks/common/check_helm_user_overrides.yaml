@@ -4,13 +4,13 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 
-- name: Get helm user_overrides for rook-ceph and topolvm-system namespaces
+- name: Get helm user_overrides for topolvm-system namespace
   become: true
   become_user: postgres
   command: >
     psql -d sysinv -t -A
     -c "SELECT name, namespace FROM helm_overrides
-    WHERE namespace IN ('rook-ceph', 'topolvm-system')
+    WHERE namespace = 'topolvm-system'
     AND user_overrides IS NOT NULL
     AND user_overrides != '';"
   register: helm_user_overrides_output
@@ -20,7 +20,7 @@
   debug:
     var: helm_user_overrides_output.stdout_lines
 
-- name: Fail if helm user_overrides are set for rook-ceph or topolvm-system
+- name: Fail if helm user_overrides are set for topolvm-system
   fail:
     msg: |
       Found helm user_overrides set for the following charts:

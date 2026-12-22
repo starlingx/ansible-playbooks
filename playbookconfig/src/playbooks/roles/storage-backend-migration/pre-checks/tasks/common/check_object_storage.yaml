@@ -1,0 +1,88 @@
+#
+# Copyright (c) 2026 Wind River Systems, Inc.
+#
+# SPDX-License-Identifier: Apache-2.0
+#
+
+- name: Check if the object service is enabled on the Rook backend
+  become: true
+  become_user: postgres
+  command: >
+    psql -d sysinv -t -A -c
+    "SELECT services FROM storage_backend WHERE backend='ceph-rook' AND name='ceph-rook-store';"
+  register: object_services_result
+  changed_when: false
+
+- name: Set object service enabled fact
+  set_fact:
+    object_service_enabled: >-
+      {{ 'object' in (object_services_result.stdout | trim).split(',') }}
+
+- name: List the buckets of each CephObjectStore
+  shell: |
+    stores=$(kubectl -n rook-ceph get cephobjectstores.ceph.rook.io \
+      -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.spec.zone.name}{"\n"}{end}') || {
+      echo "the CephObjectStore list failed" >&2; exit 1; }
+    while read -r store zone; do
+      [ -n "$store" ] || continue
+      zone=${zone:-$store}
+      buckets=$(timeout {{ timeout_ceph_cmd }} radosgw-admin bucket list --rgw-zone="$zone") || {
+        echo "the bucket list of store $store (zone $zone) failed" >&2; exit 1; }
+      echo "$store $(echo "$buckets" | tr -d '\n')"
+    done <<< "$stores"
+  args:
+    executable: /bin/bash
+  environment:
+    KUBECONFIG: "{{ kubeconfig }}"
+  register: object_bucket_lists
+  changed_when: false
+
+- name: Set object store names
+  set_fact:
+    object_stores: "{{ object_bucket_lists.stdout_lines | map('split') | map('first') | list }}"
+
+- name: List object storage resources
+  command: >
+    kubectl get objectbucketclaims.objectbucket.io,objectbuckets.objectbucket.io,cephobjectstoreusers.ceph.rook.io -A -o name
+  environment:
+    KUBECONFIG: "{{ kubeconfig }}"
+  register: object_resources
+  changed_when: false
+
+- name: Parse the bucket list
+  block:
+    - name: Read the buckets
+      set_fact:
+        object_buckets: >-
+          {{ object_bucket_lists.stdout_lines | map('split', ' ', 1) | map('last') | map('from_json')
+          | sum(start=[]) }}
+    - name: Check the bucket list is a list
+      assert:
+        that: object_buckets | type_debug == 'list'
+  rescue:
+    - name: Fail if the bucket list cannot be parsed
+      fail:
+        msg: >-
+          Could not determine if object data is in use: the bucket list output is not a JSON list:
+          {{ object_bucket_lists.stdout_lines | map('truncate', 500, true) | list }}
+
+- name: Set object resource names
+  set_fact:
+    object_resource_names: "{{ object_resources.stdout_lines }}"
+
+- name: Fail if object data is in use
+  fail:
+    msg: |
+      Rook-Ceph object data is in use and cannot be migrated. Remove the object data
+      before the migration; it is destroyed with the Rook source otherwise.
+      Buckets: {{ object_buckets }}
+      Resources: {{ object_resource_names }}
+  when: object_buckets | length > 0 or object_resource_names | length > 0
+
+- name: Report unused object service
+  debug:
+    msg: >-
+      Object data is not in use. The object service (enabled: {{ object_service_enabled | bool }},
+      CephObjectStores: {{ object_stores }}) is removed with the Rook source and its object data
+      cannot be migrated.
+  when: object_service_enabled | bool or object_stores | length > 0
