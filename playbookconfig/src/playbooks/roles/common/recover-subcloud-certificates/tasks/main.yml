@@ -80,77 +80,41 @@
       - set_fact:
           compute_nodes: "{{ worker_nodes_results.stdout.replace('\n','#') }}"
 
-      - name: Add standby controller and compute nodes to host lock/unlock list
+      - name: Get other controllers
+        shell: |
+          {{ source_env_command }}
+          system host-list --format value | awk '{ print$2 }' | grep '^controller-' | grep -v '^controller-0$'
+        register: other_controllers_results
+        until: other_controllers_results is not failed
+
+      - name: Renew the expired IPsec certificate of this controller
+        shell: |
+          cert=/etc/swanctl/x509/system-ipsec-certificate-$(hostname).crt
+          [ -f "$cert" ] || exit 0
+          openssl x509 -noout -checkend 0 -in "$cert" && exit 0
+          ipsec-client -o 2 pxecontroller
+        register: ipsec_renew_result
+        retries: 3
+        delay: 10
+        until: ipsec_renew_result is not failed
+        become: yes
+
+      - name: Set the first lock/unlock batch
         set_fact:
-          lock_unlock_host_list: >-
-            {{ ['controller-1'] + compute_nodes.split('#') if compute_nodes | length > 0
-            else ['controller-1']}}
+          recovery_batches:
+            - controllers: "{{ other_controllers_results.stdout_lines[:1] }}"
+              computes: "{{ compute_nodes.split('#') if compute_nodes | length > 0 else [] }}"
 
-      - name: Lock standby controller and compute nodes
-        shell: |
-          {{ source_env_command }}
-          system host-lock {{ item }} --force {{ cli_confirmation | default('--yes') }}
-        register: host_lock_output
-        failed_when: >-
-          host_lock_output.stderr != "Avoiding lock action on already 'locked' host item"
-          and host_lock_output.rc != 0
-        loop: "{{ lock_unlock_host_list }}"
+      - name: Add one lock/unlock batch for each remaining controller
+        set_fact:
+          recovery_batches: "{{ recovery_batches + [{'controllers': [item], 'computes': []}] }}"
+        loop: "{{ other_controllers_results.stdout_lines[1:] }}"
 
-      - name: Wait until standby controller and compute nodes are locked
-        shell: |
-          {{ source_env_command }}
-          system host-list --format value | grep {{ item }}
-        register: host_list_var
-        retries: 40
-        delay: 15
-        until: >-
-          'stdout' in host_list_var
-          and 'locked disabled' in host_list_var.stdout
-        loop: "{{ lock_unlock_host_list }}"
-
-      # The active controller on the subcloud will target other nodes and do certificate recovery
-      - block:
-        - name: >-
-            Running certificate recovery on other nodes. Connect to the subcloud and run
-            'tail -f /root/ansible.log' to follow the logs.
-          command: >
-            ansible-playbook
-            /usr/share/ansible/stx-ansible/playbooks/recover_subcloud_certificates_other_nodes.yml
-            -e "compute_nodes={{ compute_nodes }} ansible_ssh_user={{ ansible_ssh_user }}
-            ansible_ssh_pass={{ ansible_ssh_pass }} ansible_become_pass={{ ansible_become_pass }}
-            certificate_recovery_necessary={{ certificate_recovery_necessary }}" -v
-          register: other_nodes_recovery_output
-          no_log: true
-
-        always:
-          - name: Print the output of platform certificate recovery playbook
-            debug:
-              msg: >-
-                {{ other_nodes_recovery_output.stdout if 'stdout' in other_nodes_recovery_output
-                else 'Failed to run certificate recovery on other nodes.' }}
-
-      - name: Unlock standby controller and compute nodes
-        shell: |
-          {{ source_env_command }}
-          system host-unlock {{ item }}
-        register: host_unlock_output
-        retries: 20
-        delay: 15
-        until: host_unlock_output is not failed
-        loop: "{{ lock_unlock_host_list }}"
-
-      - name: Wait until standby controller and compute nodes reboots after host-unlock
-        shell: |
-          {{ source_env_command }}
-          system host-list --format value | grep {{ item }}
-        register: host_list_var
-        retries: 40
-        delay: 15
-        until: >-
-          'stdout' in host_list_var
-          and 'unlocked enabled' in host_list_var.stdout
-          and 'offline' not in host_list_var.stdout
-        loop: "{{ lock_unlock_host_list }}"
+      - name: Lock, recover and unlock other controllers and compute nodes
+        include_tasks: recover-other-nodes.yml
+        loop: "{{ recovery_batches }}"
+        loop_control:
+          loop_var: batch
 
       - name: Get storage nodes
         shell: |
@@ -234,7 +198,7 @@
 
         when: need_to_host_lock_unlock_c0
     when:
-      - system_mode_result == 'duplex'
+      - system_mode_result in ['duplex', 'multiplex']
       - is_active_controller
       # when running from enrollment playbook, only 1 node is provisioned
       - mode is not defined or mode != "enroll"

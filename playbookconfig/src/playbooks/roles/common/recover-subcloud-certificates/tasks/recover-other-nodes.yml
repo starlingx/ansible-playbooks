@@ -1,0 +1,82 @@
+---
+#
+# Copyright (c) 2026 Wind River Systems, Inc.
+#
+# SPDX-License-Identifier: Apache-2.0
+#
+# SUB-TASK DESCRIPTION:
+#   Lock one batch of hosts, recover their certificates and unlock them
+#
+
+- name: Set fact for the hosts of this batch
+  set_fact:
+    batch_hosts: "{{ batch.controllers + batch.computes }}"
+
+- name: Lock other controller and compute nodes
+  shell: |
+    {{ source_env_command }}
+    system host-lock {{ item }} --force {{ cli_confirmation | default('--yes') }}
+  register: host_lock_output
+  failed_when: >-
+    "already 'locked'" not in host_lock_output.stderr
+    and host_lock_output.rc != 0
+  loop: "{{ batch_hosts }}"
+
+- name: Wait until other controller and compute nodes are locked
+  shell: |
+    {{ source_env_command }}
+    system host-list --format value | grep {{ item }}
+  register: host_list_var
+  retries: 40
+  delay: 15
+  until: >-
+    'stdout' in host_list_var
+    and 'locked disabled' in host_list_var.stdout
+  loop: "{{ batch_hosts }}"
+
+# The active controller on the subcloud will target other nodes and do certificate recovery.
+# certificate_recovery_necessary is passed as JSON to keep it a boolean
+- block:
+  - name: >-
+      Running certificate recovery on other nodes. Connect to the subcloud and run
+      'tail -f /root/ansible.log' to follow the logs.
+    command: >
+      ansible-playbook
+      /usr/share/ansible/stx-ansible/playbooks/recover_subcloud_certificates_other_nodes.yml
+      -e "controller_nodes={{ batch.controllers | join('#') }}
+      compute_nodes={{ batch.computes | join('#') }} ansible_ssh_user={{ ansible_ssh_user }}
+      ansible_ssh_pass={{ ansible_ssh_pass }} ansible_become_pass={{ ansible_become_pass }}"
+      -e '{"certificate_recovery_necessary":
+      {{ certificate_recovery_necessary | bool | to_json }}}' -v
+    register: other_nodes_recovery_output
+    no_log: true
+
+  always:
+    - name: Print the output of platform certificate recovery playbook
+      debug:
+        msg: >-
+          {{ other_nodes_recovery_output.stdout if 'stdout' in other_nodes_recovery_output
+          else 'Failed to run certificate recovery on other nodes.' }}
+
+- name: Unlock other controller and compute nodes
+  shell: |
+    {{ source_env_command }}
+    system host-unlock {{ item }}
+  register: host_unlock_output
+  retries: 20
+  delay: 15
+  until: host_unlock_output is not failed
+  loop: "{{ batch_hosts }}"
+
+- name: Wait until other controller and compute nodes reboots after host-unlock
+  shell: |
+    {{ source_env_command }}
+    system host-list --format value | grep {{ item }}
+  register: host_list_var
+  retries: 40
+  delay: 15
+  until: >-
+    'stdout' in host_list_var
+    and 'unlocked enabled' in host_list_var.stdout
+    and 'offline' not in host_list_var.stdout
+  loop: "{{ batch_hosts }}"

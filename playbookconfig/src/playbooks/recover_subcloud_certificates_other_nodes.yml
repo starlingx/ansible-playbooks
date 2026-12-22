@@ -1,45 +1,55 @@
 ---
 #
-# Copyright (c) 2023 Wind River Systems, Inc.
+# Copyright (c) 2023, 2026 Wind River Systems, Inc.
 #
 # SPDX-License-Identifier: Apache-2.0
 #
 # This is an auxiliary playbook used for the subcloud rehoming procedure
-# to recover expired certificates in subclouds standby and worker nodes
+# to recover expired certificates in subclouds other controllers and worker
+# nodes
 #
 
 - hosts: all
   gather_facts: no
 
   tasks:
-    - name: Power on controller-1
-      shell: source /etc/platform/openrc; system host-power-on controller-1
+    - set_fact:
+        controller_node_list: >-
+          {{ controller_nodes.split('#') if controller_nodes | default('') | length > 0
+          else [] }}
+
+    - name: Power on other controllers
+      shell: source /etc/platform/openrc; system host-power-on {{ item }}
       register: poweron_result
       failed_when: false
+      loop: "{{ controller_node_list }}"
 
     - name: Ask for manual power on if network power on fails
       debug:
-        msg: Failed to start controller-1 over the network. Manual intervention required.
-      when: '"rc" in poweron_result and poweron_result.rc != 0'
+        msg: Failed to start {{ item.item }} over the network. Manual intervention required.
+      when: item.rc is defined and item.rc != 0
+      loop: "{{ poweron_result.results }}"
 
-    - name: Wait for controller-1 to be running. Power on manually if necessary
-      shell: "ping controller-1 -c1 -w5 | grep ' 0% packet loss'"
-      register: c1_ping
-      # Wait up to 10 minutes for controller-1 to power on
+    - name: Wait for other controllers to be running. Power on manually if necessary
+      shell: "ping {{ item }} -c1 -w5 | grep ' 0% packet loss'"
+      register: other_ping
+      # Wait up to 10 minutes for the controller to power on
       retries: 40
       delay: 15
-      until: c1_ping is not failed
+      until: other_ping is not failed
+      loop: "{{ controller_node_list }}"
 
-    - name: Wait sysadmin password synchronize to controller-1
+    - name: Wait sysadmin password synchronize to other controllers
       include_tasks: roles/common/recover-subcloud-certificates/tasks/wait-password-to-sync.yml
-      loop: ['controller-1']
+      loop: "{{ controller_node_list }}"
 
-    - name: Add standby controller to hosts standby controller group
+    - name: Add other controllers to hosts other controller group
       add_host:
-        name: "controller-1"
-        groups: standby_group
+        name: "{{ item }}"
+        groups: other_group
+      loop: "{{ controller_node_list }}"
 
-- hosts: standby_group
+- hosts: other_group
 
   tasks:
     - name: Wait for sm to be available before proceeding
@@ -49,8 +59,21 @@
       delay: 10
       until: '"/var/run/sm/sm.db not available" not in sm_dump_output.stdout'
       become: yes
+      when: inventory_hostname in ['controller-0', 'controller-1']
 
-    - name: Recover controller-1 certificates
+    - name: Renew the expired IPsec certificate of this controller
+      shell: |
+        cert=/etc/swanctl/x509/system-ipsec-certificate-$(hostname).crt
+        [ -f "$cert" ] || exit 0
+        openssl x509 -noout -checkend 0 -in "$cert" && exit 0
+        ipsec-client -o 2 pxecontroller
+      register: ipsec_renew_result
+      retries: 3
+      delay: 10
+      until: ipsec_renew_result is not failed
+      become: yes
+
+    - name: Recover other controller certificates
       import_role:
         name: common/recover-subcloud-certificates
 
