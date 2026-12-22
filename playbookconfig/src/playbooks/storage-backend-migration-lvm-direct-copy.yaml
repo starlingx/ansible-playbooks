@@ -175,13 +175,6 @@
             rollback_in_progress: true
             cacheable: true
 
-        - name: Create in-progress migration flag for rollback procedure
-          file:
-            path: /run/.storage_backend_migration_in_progress
-            state: touch
-            modification_time: preserve
-            access_time: preserve
-
         - name: Disable CDI before rollback operations
           include_role:
             name: manage-cdi

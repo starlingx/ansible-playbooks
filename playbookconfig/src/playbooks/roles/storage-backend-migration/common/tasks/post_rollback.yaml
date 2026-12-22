@@ -56,10 +56,5 @@
   delegate_to: "{{ system.active_controller }}"
   when: hostvars[system.active_controller].storage_backend is defined
 
-- name: Remove in-progress migration flag
-  file:
-    path: /run/.storage_backend_migration_in_progress
-    state: absent
-
 - name: Clear fact cache after rollback
   include_tasks: "{{ role_path_common }}/tasks/clear_facts_cache.yaml"
