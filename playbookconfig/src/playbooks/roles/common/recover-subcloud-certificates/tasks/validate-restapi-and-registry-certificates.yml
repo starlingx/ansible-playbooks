@@ -13,6 +13,9 @@
   environment:
     KUBECONFIG: "/etc/kubernetes/admin.conf"
   register: cert_manager_certificates
+  retries: "{{ k8s_api_retries }}"
+  delay: "{{ k8s_api_delay }}"
+  until: cert_manager_certificates is not failed
 
 - name: Check if CA Issuer for cert-manager certificates is valid
   shell: |
@@ -113,8 +116,8 @@
       environment:
         KUBECONFIG: "/etc/kubernetes/admin.conf"
       register: system_local_ca_update_result
-      retries: 3
-      delay: 5
+      retries: "{{ k8s_api_retries }}"
+      delay: "{{ k8s_api_delay }}"
       until: system_local_ca_update_result is not failed
 
   when:
@@ -152,8 +155,8 @@
   environment:
     KUBECONFIG: "/etc/kubernetes/admin.conf"
   register: platfm_certs_renew_rc
-  retries: 3
-  delay: 5
+  retries: "{{ k8s_api_retries }}"
+  delay: "{{ k8s_api_delay }}"
   until: platfm_certs_renew_rc is not failed
   when: >-
     'system-registry-local-certificate' in cert_manager_certificates.stdout or
@@ -171,8 +174,8 @@
   register: registry_cert_expiration
   failed_when: false
   become: yes
-  retries: 10
-  delay: 6
+  retries: "{{ cert_renewal_retries }}"
+  delay: "{{ cert_renewal_delay }}"
   until: registry_cert_expiration.rc == 0
 
 - name: Verify if HTTPS is enabled
@@ -191,8 +194,8 @@
       command: openssl x509 -in /etc/ssl/private/server-cert.pem -checkend 0
       register: restapi_cert_expiration
       failed_when: false
-      retries: 10
-      delay: 6
+      retries: "{{ cert_renewal_retries }}"
+      delay: "{{ cert_renewal_delay }}"
       until: restapi_cert_expiration.rc == 0
 
   become: yes

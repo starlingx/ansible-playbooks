@@ -68,12 +68,17 @@
     pause:
       seconds: 10
 
+  # A workload can be removed between the list and the restart, so retry
   - name: Trigger a restart of every pod (deployment,statefulset,daemonset rollout)
     shell: >-
       kubectl get deployment,statefulset,daemonset -A --no-headers |
       awk '{ print  " rollout restart " $2 " -n " $1}' | xargs -n5 kubectl;
     environment:
       KUBECONFIG: "/etc/kubernetes/admin.conf"
+    register: rollout_restart_result
+    retries: 3
+    delay: 10
+    until: rollout_restart_result is not failed
 
     # Waits for pods to become READY for the current controller.
     # Calico-node is excluded because it only becomes READY when both kubelet nodes are recovered,

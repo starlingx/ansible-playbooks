@@ -4,3 +4,12 @@ certificate_recovery_in_progress_flag: /tmp/.certificate_recovery_in_progress
 is_active_controller: false
 k8s_root_ca_cert: /etc/kubernetes/pki/ca.crt
 k8s_root_ca_key: /etc/kubernetes/pki/ca.key
+# kube-apiserver can restart for 1 to 2 minutes after the pods are restarted
+k8s_api_retries: 30
+k8s_api_delay: 10
+# cert-manager must re-issue the certificates after the pods are restarted
+cert_renewal_retries: 90
+cert_renewal_delay: 10
+# Each other controller has its own batch on multiplex, so more hosts settle
+mgmt_alarm_retries: 60
+mgmt_alarm_delay: 20

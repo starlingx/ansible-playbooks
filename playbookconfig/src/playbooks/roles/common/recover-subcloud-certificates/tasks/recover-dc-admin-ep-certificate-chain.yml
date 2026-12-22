@@ -61,8 +61,8 @@
     environment:
       KUBECONFIG: "/etc/kubernetes/admin.conf"
     register: current_subcloud_ica_cert_result
-    retries: 3
-    delay: 5
+    retries: "{{ k8s_api_retries }}"
+    delay: "{{ k8s_api_delay }}"
     until: current_subcloud_ica_cert_result is not failed
 
   - name: Save current dc-adminep ICA cert to file
@@ -192,6 +192,7 @@
 
     - name: Update ICA and certificate chain on subcloud
       shell: |
+        set -e
         kubectl -n sc-cert delete secret sc-adminep-ca-certificate --ignore-not-found=true
         kubectl -n sc-cert create secret tls sc-adminep-ca-certificate \
         --cert "{{ tmp_subcloud_ica_crt.path }}" --key "{{ tmp_subcloud_ica_key.path }}"
@@ -199,8 +200,8 @@
       environment:
         KUBECONFIG: "/etc/kubernetes/admin.conf"
       register: subcloud_ica_update_result
-      retries: 5
-      delay: 5
+      retries: "{{ k8s_api_retries }}"
+      delay: "{{ k8s_api_delay }}"
       until: subcloud_ica_update_result is not failed
 
     - name: Set fact to mark that DC admin endpoint certificate chain recovery was performed
