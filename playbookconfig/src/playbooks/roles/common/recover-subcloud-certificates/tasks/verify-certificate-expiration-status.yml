@@ -88,6 +88,6 @@
     when:
       - hostname_result.stdout == 'controller-1' or
         ( hostname_result.stdout == 'controller-0' and c1_ping.rc == 0 )
-      - system_mode_result == 'duplex'
+      - system_mode_result in ['duplex', 'multiplex']
 
   when: certificate_recovery_necessary
