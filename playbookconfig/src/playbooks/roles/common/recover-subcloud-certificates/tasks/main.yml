@@ -251,9 +251,9 @@
       register: mgmt_affecting_present
       # Fail will be better handled by next task
       failed_when: false
-      # Up to 10 mins to have some buffer, but usually takes ~ 3 mins.
-      retries: 30
-      delay: 20
+      # Up to 20 mins to have some buffer, but usually takes ~ 3 mins.
+      retries: "{{ mgmt_alarm_retries }}"
+      delay: "{{ mgmt_alarm_delay }}"
       until:
         - mgmt_affecting_present.stdout | int == 0
         - mgmt_affecting_present.stderr | length == 0
