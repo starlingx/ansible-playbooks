@@ -14,7 +14,9 @@
 # - Added imagePullSecrets for local registry access
 # - Image reference uses Jinja2 variables for local registry
 # - Resources set to zero per platform pod resource policy
-# - CNI bin path changed to /var/opt/cni/bin
+# - Delegate CNI plugins are looked up in the packaged CNI bin path
+#   (/usr/lib/cni, binDir) first, then in the runtime and legacy CNI
+#   bin paths (/opt/cni/bin, /var/opt/cni/bin, CNI_PATH)
 # - Added binDir and cniDir to daemon config
 # - Added updateStrategy RollingUpdate with maxUnavailable 1
 # - Using thick plugin mode for reliable CNI DEL with delegate caching
@@ -133,7 +135,7 @@ data:
       "logFile": "/var/log/multus.log",
       "logLevel": "debug",
       "logToStderr": true,
-      "binDir": "/var/opt/cni/bin",
+      "binDir": "{{ cni_packaged_bin_dir | default('/usr/lib/cni') }}",
       "cniDir": "/var/lib/cni/multus",
       "cniConfigDir": "/host/etc/cni/net.d",
       "multusAutoconfigDir": "/host/etc/cni/net.d",
@@ -186,6 +188,8 @@ spec:
             valueFrom:
               fieldRef:
                 fieldPath: spec.nodeName
+          - name: CNI_PATH
+            value: "{{ kubelet_cni_bin_dir }}:{{ cni_legacy_bin_dir | default('/var/opt/cni/bin') }}"
         resources:
           requests:
             cpu: "0"
@@ -200,7 +204,12 @@ spec:
         - name: cni
           mountPath: /host/etc/cni/net.d
         - name: cnibin
-          mountPath: /var/opt/cni/bin
+          mountPath: {{ kubelet_cni_bin_dir }}
+        - name: cnibin-packaged
+          mountPath: {{ cni_packaged_bin_dir | default('/usr/lib/cni') }}
+          readOnly: true
+        - name: cnibin-legacy
+          mountPath: {{ cni_legacy_bin_dir | default('/var/opt/cni/bin') }}
         - name: host-run
           mountPath: /host/run
           mountPropagation: HostToContainer
@@ -251,6 +260,14 @@ spec:
         - name: cnibin
           hostPath:
             path: {{ kubelet_cni_bin_dir }}
+            type: DirectoryOrCreate
+        - name: cnibin-packaged
+          hostPath:
+            path: {{ cni_packaged_bin_dir | default('/usr/lib/cni') }}
+        - name: cnibin-legacy
+          hostPath:
+            path: {{ cni_legacy_bin_dir | default('/var/opt/cni/bin') }}
+            type: DirectoryOrCreate
         - name: hostroot
           hostPath:
             path: /
